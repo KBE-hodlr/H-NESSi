@@ -25,21 +25,12 @@ static void restore_iter_rows(std::vector<std::vector<double>> &dst, const std::
   }
 }
 
-// Optional input parameter: x keeps its default when no line contains the flag (find_param throws in that case).
-// As in read_inputfile.hpp, everything from '#' on is a comment, so a flag that appears only in a comment is absent.
+// Optional input parameters: find_param_optional(file, flag, x) for numbers is in read_inputfile.hpp (WP-H; x keeps
+// its default when no line contains the flag). As there, everything from '#' on is a comment.
 static std::string uncommented(const std::string &line) {
   return line.substr(0, line.find('#'));
 }
-template <typename T>
-static bool find_param_optional(char *file, const char *flag, T &x) {
-  std::ifstream in(file);
-  std::string line;
-  while(std::getline(in, line)) {
-    if(uncommented(line).find(flag) != std::string::npos) { find_param(file, flag, x); return true; }
-  }
-  return false;
-}
-// Same for a one-word string value.
+// Optional one-word string value.
 static bool find_param_optional(char *file, const char *flag, std::string &x) {
   std::ifstream in(file);
   std::string line;
@@ -261,6 +252,10 @@ int main(int argc, char *argv[]) {
   if(mpi_rank==mpi_root) std::cout << "tstpPrint = " << tstpPrint << "\n";
   find_param(flin,"__svdtol=",svdtol);
   if(mpi_rank==mpi_root) std::cout << "svdtol = " << svdtol << "\n";
+  // optional TSVD safety factor (WP-H, doc 12 §4.3): library default if the input file has no __svddelta= line
+  double svddelta = h_nessi::herm_matrix_hodlr::default_svddelta;
+  find_param_optional(flin,"__svddelta=",svddelta);
+  if(mpi_rank==mpi_root) std::cout << "svddelta = " << svddelta << "\n";
   find_param(flin,"__dlrlambda=",dlrlambda);
   if(mpi_rank==mpi_root) std::cout << "dlrlambda = " << dlrlambda << "\n";
   find_param(flin,"__epsdlr=",epsdlr);
@@ -306,7 +301,7 @@ int main(int argc, char *argv[]) {
   xi = -1;
   bool profile = true;
   dlr_info dlr(r, dlrlambda, epsdlr, beta, size, xi);
-  dyson dyson_sol(Nt, size, SolverOrder, dlr, rho_version); 
+  dyson dyson_sol(Nt, size, SolverOrder, dlr, rho_version, /*profile=*/true);
   Integration::Integrator I(SolverOrder);
   
   if(mpi_rank==mpi_root){
@@ -337,7 +332,7 @@ int main(int argc, char *argv[]) {
     #pragma omp parallel for
     for(int i=0;i<Nk_rank;i++){
       int global_k = comm.kindex_rank[i];
-      corrK_rank[i] = std::make_unique<kpoint>(Nt,r,nlvl,svdtol,size,beta,dt,SolverOrder,lattice.kpoints_[global_k],lattice,mu,Ainitx);
+      corrK_rank[i] = std::make_unique<kpoint>(Nt,r,nlvl,svdtol,svddelta,size,beta,dt,SolverOrder,lattice.kpoints_[global_k],lattice,mu,Ainitx);
     }
   }
   else{
@@ -346,7 +341,7 @@ int main(int argc, char *argv[]) {
     for(int i=0;i<Nk_rank;i++){
       int global_k = comm.kindex_rank[i];
       h5e::File checkpoint_file(checkpoint_dir+"GSigma" + std::to_string(global_k)+".h5", h5e::File::ReadOnly);
-      corrK_rank[i] = std::make_unique<kpoint>(Nt,r,nlvl,svdtol,size,beta,dt,SolverOrder,lattice.kpoints_[global_k],lattice,mu,Ainitx,checkpoint_file);
+      corrK_rank[i] = std::make_unique<kpoint>(Nt,r,nlvl,svdtol,svddelta,size,beta,dt,SolverOrder,lattice.kpoints_[global_k],lattice,mu,Ainitx,checkpoint_file);
     }
   }
 

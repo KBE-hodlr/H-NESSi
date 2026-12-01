@@ -44,6 +44,9 @@ int main(int argc, char *argv[]){
   flin=argv[1];
   find_param(flin,"__nlevel=",nlvl);
   find_param(flin,"__svdtol=",svdtol);
+  // optional TSVD safety factor (WP-H, doc 12 §4.3): library default if the input file has no __svddelta= line
+  double svddelta = h_nessi::herm_matrix_hodlr::default_svddelta;
+  find_param_optional(flin,"__svddelta=",svddelta);
   find_param(flin,"__nt=",nt);
   find_param(flin,"__h=",h);
   find_param(flin,"__SolverOrder=",SolverOrder);
@@ -94,12 +97,12 @@ int main(int argc, char *argv[]){
   int rho_version = 1;
   h_nessi::dlr_info dlr(r, lambda, epsdlr, beta, size, xi);
   Integration::Integrator I(SolverOrder);
-  h_nessi::dyson dyson_sol(nt, size, SolverOrder, dlr, rho_version);
+  h_nessi::dyson dyson_sol(nt, size, SolverOrder, dlr, rho_version, /*profile=*/true);
 
 
   // Initialize Green's function storage
-  h_nessi::herm_matrix_hodlr G(nt, r, nlvl, svdtol, size, size, xi, SolverOrder);
-  h_nessi::herm_matrix_hodlr DeltaPlusSigma(nt, r, nlvl, svdtol, size, size, xi, SolverOrder);
+  h_nessi::herm_matrix_hodlr G(nt, r, nlvl, svdtol, size, size, xi, SolverOrder, svddelta);
+  h_nessi::herm_matrix_hodlr DeltaPlusSigma(nt, r, nlvl, svdtol, size, size, xi, SolverOrder, svddelta);
   G.set_tstp_zero(-1);
   DeltaPlusSigma.set_tstp_zero(-1);
 

@@ -118,11 +118,12 @@ std::vector<double> dyson::memory_usage_bytes(void) {
     tautmp = Z * (NTauTmp_.size() + NTauTmp2_.size()) + D * (DNTauTmp_.size() + DNTauTmp2_.size());
     g0 = D * DG0_.size();
     g0conv = D * DG0ConvMat_.size();
-    epsnaotmp = Z * epsnao_tmp_.size();
+    epsnaotmp = Z * (epsnao_tmp_.size() + pack_tmp_.size());   // + WP-H step 4 packed-block work buffer
     qxm = Z * (Q_.size() + X_.size() + M_.size() + iden_.size() + bound_.size());
     // P1: LU cache of the step matrices and the tv_ret_int batch buffers
     qxm += Z * (lu_fac_.size() + tv_wide_.size() + tv_stack_.size()) + sizeof(int) * lu_piv_.size() +
-           sizeof(unsigned char) * lu_valid_.size() + sizeof(lu_mu_) + sizeof(lu_h_) + sizeof(lu_sig_) + sizeof(lu_H_);
+           sizeof(unsigned char) * lu_valid_.size() + sizeof(lu_mu_) + sizeof(lu_h_) + sizeof(lu_sig_) + sizeof(lu_H_) +
+           sizeof(lu_trsm_min_nao_);   // WP-H step 5
     tim = D * timing.rows() * timing.cols() + D * herm_diag_.size();   // timing + Hermiticity diagnostic (D-11)
     tim += D * timing_lvl_.rows() * timing_lvl_.cols() + sizeof(tl_lmax_);   // P1 per-level block timing
     // check state (memory rule: every member is counted): D-11 deferred slice (herm_copy_ + scalars), ST-3, ST-4,

@@ -34,6 +34,7 @@ public:
      * @param r Number of representative tau points
      * @param nlvl Number of hierarchical levels
      * @param svdtol SVD tolerance
+     * @param svddelta TSVD safety factor (WP-H; the restart constructor uses the value stored in the checkpoint)
      * @param size Matrix size
      * @param beta Inverse temperature
      * @param dt Time step size
@@ -47,6 +48,7 @@ public:
         int r,
         int nlvl,
         double svdtol,
+        double svddelta,
         int size, 
         double beta, 
         double dt, 
@@ -62,6 +64,7 @@ public:
      * @param r Number of representative tau points
      * @param nlvl Number of hierarchical levels
      * @param svdtol SVD tolerance
+     * @param svddelta TSVD safety factor (WP-H; the restart constructor uses the value stored in the checkpoint)
      * @param size Matrix size
      * @param beta Inverse temperature
      * @param dt Time step size
@@ -76,6 +79,7 @@ public:
         int r,
         int nlvl,
         double svdtol,
+        double svddelta,
         int size, 
         double beta, 
         double dt, 
@@ -116,6 +120,7 @@ public:
     double beta_; ///< Inverse temperature
     double dt_; ///< Time step size
     double svdtol_; ///< SVD tolerance
+    double svddelta_; ///< TSVD safety factor (WP-H)
     int nt_; ///< Number of time steps
     int r_; ///< Number of representative tau points
     int nlvl_; ///< Number of hierarchical levels

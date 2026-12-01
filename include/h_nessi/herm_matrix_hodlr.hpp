@@ -76,13 +76,24 @@ class herm_matrix_hodlr{
    * @param nt Maximum number of time steps
    * @param r Number of DLR grid points on Matsubara axis
    * @param nlvl Number of hierarchical levels in the HODLR partitioning
-   * @param svdtol Relative tolerance used for SVD truncation
+   * @param svdtol Absolute threshold for the SVD truncation of the compressed blocks: singular values >= svdtol
+   *        are kept (doc 12 §4.3)
    * @param size1 Column dimension of the contained orbital matrices
    * @param size2 Row dimension of the contained orbital matrices
    * @param sig +1 for bosonic, -1 for fermionic contour objects
    * @param k Integration order (number of previous timesteps retained)
+   * @param svddelta Safety factor of the incremental TSVD (WP-H), 0 < svddelta <= 1: while a block is being built,
+   *        directions with singular values down to svddelta*svdtol are kept; when the last row of the block has been
+   *        added, the block is truncated to the singular values >= svdtol. Default 0.2 (maintainer decision);
+   *        svddelta = 1 is the original one-threshold algorithm (bitwise). Smaller values bring the final ranks and errors close to a one-shot TSVD of the
+   *        block at the cost of larger working ranks while the block is built (doc 12 §4.3, measured behaviour;
+   *        no per-block accuracy guarantee).
    */
-  herm_matrix_hodlr(int nt,int r,int nlvl,double svdtol,int size1,int size2,int sig,int k);
+  herm_matrix_hodlr(int nt,int r,int nlvl,double svdtol,int size1,int size2,int sig,int k,
+                    double svddelta = default_svddelta);
+
+  /** WP-H: library default of the svddelta constructor argument. */
+  static constexpr double default_svddelta = 0.2;
 
   /**
    * Copy constructor and copy assignment: deep copy of the complete state.
@@ -133,6 +144,10 @@ class herm_matrix_hodlr{
   int tstpmk(void) const {return tstpmk_;};
   int tstp(void) const {return tstpmk_ + k_;};
   int maxdir(void) const {return maxdir_;};
+  /** Absolute SVD truncation threshold of the compressed blocks. */
+  double svdtol(void) const {return svdtol_;};
+  /** WP-H: safety factor of the incremental TSVD (working threshold svddelta*svdtol while a block is built). */
+  double svddelta(void) const {return svddelta_;};
   /** Set the window start tstpmk (bootstrap reset to 0, restart). Tier 2: 0 <= tstpmk <= nt (HM-C14). */
   void set_tstpmk(int tstpmk) {
     HNESSI_REQUIRE(0 <= tstpmk && tstpmk <= nt_, "herm_matrix_hodlr::set_tstpmk", HNESSI_KV(tstpmk), HNESSI_KV(nt_));
@@ -488,7 +503,7 @@ class herm_matrix_hodlr{
    * @param x  output normalized vector
    * @param Vb output vector
    */
-  double mgs(const ZMatrix &V,const ZRowVector &b,const ZRowVector &x_,const ZRowVector &Vb_);
+  double mgs(const Eigen::Ref<const ZMatrix> &V,const ZRowVector &b,const ZRowVector &x_,const ZRowVector &Vb_);
 
   /**
    * Update an existing block `B` by adding the information contained in
@@ -605,6 +620,20 @@ class herm_matrix_hodlr{
     /** \brief <b> Stores les gf along left edge <\b> */
     std::vector<cplx> les_left_edge_;
     std::vector<cplx> ret_left_edge_;
+    /// @private WP-H steps 2-3: scratch of updatetsvd (grown on demand to the largest block, released after the last
+    /// row): flush products Uf*Qu_top (upd_u_), V0*Qv (upd_v2_), the RowMajor->ColMajor copy of V (upd_v1_), the new
+    /// rotations (upd_q1_, upd_q2_), and the vectors of the projection (residual q, p = V^H y, two temporaries)
+    ZColVector upd_u_, upd_v1_, upd_v2_, upd_q1_, upd_q2_;
+    ZColVector upd_qc_, upd_pc_, upd_w_, upd_c_;
+    /// @private WP-H step 3: minimum number of appended rows (resp. extra V0 columns) before the deferred rotations of a
+    /// block are multiplied out; the actual threshold is tsvd_flush_(rank) = max(tsvd_flush_min_, rank)
+    static constexpr int tsvd_flush_min_ = 8;
+    static int tsvd_flush_(int r);
+    /// @private WP-H step 3: bring a block into the deferred form (doc 12 §4.3)
+    void enter_deferred_(block &B);
+    /// @private WP-H step 3: checkpoint I/O of the deferred form of a block that is being built
+    static void write_deferred_(h5e::File &out, const std::string &prelabel, const block &B);
+    static void read_deferred_(h5e::File &in, const std::string &prelabel, block &B, const char *where);
 // #########################   DATA   ################################
 
 
@@ -629,6 +658,8 @@ class herm_matrix_hodlr{
     // /// @private
     /** \brief <b> SVD tolerance.</b> */
     double svdtol_; 
+    /// @private WP-H: safety factor of the incremental TSVD, 0 < svddelta_ <= 1 (working threshold svddelta_*svdtol_)
+    double svddelta_ = default_svddelta;
     /// @private
     /** \brief <b> Maximum number of time steps.</b> */
     int nt_; 
@@ -673,7 +704,7 @@ class herm_matrix_hodlr{
     void check_dlr_(const char *where, const dlr_info &dlr) const;
     /// @private HM-C1..C7 constructor validation
     static void check_geometry_(const char *where, int nt, int r, int nlvl, double svdtol, int size1, int size2, int sig,
-                                int k);
+                                int k, double svddelta = default_svddelta);
 };
 
 /**

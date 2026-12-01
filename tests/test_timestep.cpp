@@ -34,10 +34,9 @@ namespace rettv {
 struct ResA { double maxR, maxTV, maxErr2, gnorm; };
 
 // Mode A: nao=2, fixed analytic Sigma (few poles, time-dependent phases), time-dependent Hermitian H(t).
-ResA modeA(int nt, int nlvl, int k, double tol) {
+ResA modeA(int nt, int nlvl, int k, double tol, const int nao = 2) {
   double beta = 5.0, lambda = 50., epsdlr = 1e-12;
   int xi = -1;
-  const int nao = 2;
   double h = 0.05, mu = 0.3, gamS = 0.0;
   int r = 0;
   dlr_info dlr(r, lambda, epsdlr, beta, nao, xi);
@@ -49,8 +48,13 @@ ResA modeA(int nt, int nlvl, int k, double tol) {
   ZMatrix Ap[P];
   for (int p = 0; p < P; p++) {
     ZMatrix v(nao, 1);
-    v(0) = cos(0.4 + p);
-    v(1) = sin(0.4 + p) * std::exp(II * (0.7 * p + 0.2));
+    if (nao == 2) {
+      v(0) = cos(0.4 + p);
+      v(1) = sin(0.4 + p) * std::exp(II * (0.7 * p + 0.2));
+    } else {   // WP-H step 5: any nao (normalised)
+      for (int i = 0; i < nao; i++) v(i) = cos(0.4 + p + 0.37 * i) * std::exp(II * (0.7 * p + 0.2 + 0.11 * i));
+      v /= v.norm();
+    }
     Ap[p] = 0.4 * v * v.adjoint();
   }
   auto phi = [&](int p, int t) { return am[p] * sin(Om[p] * t * h); };
@@ -73,7 +77,14 @@ ResA modeA(int nt, int nlvl, int k, double tol) {
   for (int t = -1; t < nt; t++) {
     double tt = std::max(t, 0) * h;
     ZMatrix x(nao, nao);
-    x << 0.5 + 0.2 * sin(tt), cplx(0.3, 0.1 * cos(tt)), cplx(0.3, -0.1 * cos(tt)), -0.4 + 0.1 * tt;
+    if (nao == 2) {
+      x << 0.5 + 0.2 * sin(tt), cplx(0.3, 0.1 * cos(tt)), cplx(0.3, -0.1 * cos(tt)), -0.4 + 0.1 * tt;
+    } else {   // Hermitian, time dependent
+      for (int i = 0; i < nao; i++)
+        for (int j = 0; j < nao; j++)
+          x(i, j) = i == j ? cplx(0.5 - 0.9 * i / nao + 0.2 * sin(tt) + 0.1 * tt * (i % 2), 0.)
+                           : cplx(0.3 / (1.0 + std::abs(i - j)), 0.1 * cos(tt) * (j > i ? 1.0 : -1.0));
+    }
     if (t == -1) x = x.real().cast<cplx>();  // h(-1) must be real (G^M is real; WP6b: green_from_H(inc_mat) checks it)
     H.get_map(t) = x;
   }
@@ -267,6 +278,13 @@ TEST_P(RetTvDense, MatchesDocumentedDiscreteEquations) {
 INSTANTIATE_TEST_SUITE_P(Timestep, RetTvDense,
                          ::testing::Values(std::make_tuple(37, 3, 2), std::make_tuple(97, 3, 3), std::make_tuple(40, 4, 5),
                                            std::make_tuple(33, 5, 3), std::make_tuple(40, 3, 1)));
+
+// WP-H step 5: nao = 12 (>= dyson::lu_trsm_min_nao_: cached step matrices applied with Eigen's triangular solves)
+TEST(RetTvDense, LargeOrbitalSpaceTrsmSolve) {
+  rettv::ResA r = rettv::modeA(29, 3, 2, 1e-12, 12);
+  EXPECT_LT(r.maxR, 1e-12 * std::max(1.0, r.gnorm)) << "|G^R code - dense|  (max|G| " << r.gnorm << ")";
+  EXPECT_LT(r.maxTV, 1e-12) << "|G^tv code - dense|";
+}
 
 TEST(RetTvDense, CompressionToleranceControlsError) {
   rettv::ResA a = rettv::modeA(97, 3, 3, 1e-8);
@@ -563,10 +581,9 @@ Res run(int nt, int nlvl, int k, double h, double tol, int rhov, int var, bool d
           int tl = S.blkr1(b) + a, te = S.blkc1(b) + c;
           for (int i = 0; i < nao; i++)
             for (int j = 0; j < nao; j++) {
-              auto &B = S.les().data().blocks()[b][i][j];
-              cplx v = 0;
-              for (int q = 0; q < B.epsrank(); q++) v += B.U()(a, q) * B.S()(q) * std::conj(B.V()(c, q));
-              M(i, j) = v;
+              // B(a,c) = sum_q U(a,q) S(q) conj(V(c,q)); block::value also works for a block that is being built
+              // (deferred rotations, WP-H step 3)
+              M(i, j) = S.les().data().blocks()[b][i][j].value(a, c);
             }
           raw[3][te] += hstep * M * GA[tl];
           raw[4][tl] += hstep * (-M.adjoint()) * GA[te];
@@ -853,12 +870,18 @@ struct Run {
 };
 // march T = k+1..nt-1 with two corrector iterations; fresh = a new dyson object for every call
 void march(const Run &P, bool rho_version, bool profile, bool fresh, bool kick, herm_matrix_hodlr &G, dyson *&Dkeep,
-           dlr_info &dlr) {
+           dlr_info &dlr, int trsm_min = -1) {
   Integration::Integrator I(P.k);
   herm_matrix_hodlr S(P.nt, dlr.r(), P.nlvl, 1e-12, P.nao, P.nao, -1, P.k);
   Dkeep = new dyson(P.nt, P.nao, P.k, dlr, rho_version, profile);
+  if (trsm_min >= 0) Dkeep->lu_trsm_min_nao_ = trsm_min;   // WP-H step 5: choose the LU solve path
   ZMatrix H0(P.nao, P.nao);
-  H0 << 0.3, 0.1, 0.1, -0.2;
+  if (P.nao == 2) {
+    H0 << 0.3, 0.1, 0.1, -0.2;
+  } else {   // a real symmetric h for any nao (h(-1) must be real)
+    for (int i = 0; i < P.nao; i++)
+      for (int j = 0; j < P.nao; j++) H0(i, j) = i == j ? 0.3 - 0.5 * i / P.nao : 0.1 / (1.0 + std::abs(i - j));
+  }
   function H(P.nt, P.nao, P.nao);
   for (int t = -1; t < P.nt; t++) {
     ZMatrix Ht = H0 + 0.05 * std::cos(0.3 * t) * ZMatrix::Identity(P.nao, P.nao);
@@ -880,6 +903,7 @@ void march(const Run &P, bool rho_version, bool profile, bool fresh, bool kick, 
     for (int it = 0; it < 2; it++) {
       if (fresh) {
         dyson Df(P.nt, P.nao, P.k, dlr, rho_version, profile);
+        if (trsm_min >= 0) Df.lu_trsm_min_nao_ = trsm_min;
         Df.dyson_timestep(T, G, mu, H, S, I, P.h);
       } else {
         Dkeep->dyson_timestep(T, G, mu, H, S, I, P.h);
@@ -919,6 +943,37 @@ TEST(DysonP1, LuCacheBitwiseVsFreshObject) {
         delete Dw;
         delete Df;
       }
+  });
+}
+
+// WP-H step 5: for nao >= dyson::lu_trsm_min_nao_ (10) the cached LU factors are applied with Eigen's triangular solves;
+// the march agrees with the loop solve (threshold raised above nao) to roundoff, for both rho versions, and the cache
+// stays consistent with a fresh object.
+TEST(DysonP1, TrsmLuSolveMatchesLoopSolve) {
+  hn_test::run_isolated([] {
+    p1::Run P;
+    P.nao = 12;
+    P.nt = 32;
+    for (bool rhov : {false, true}) {
+      int r = 0;
+      dlr_info dlr(r, 50., 1e-12, P.beta, P.nao, -1);
+      herm_matrix_hodlr Gt(P.nt, r, P.nlvl, 1e-12, P.nao, P.nao, -1, P.k), Gl(Gt), Gf(Gt);
+      dyson *Dt = nullptr, *Dl = nullptr, *Df = nullptr;
+      p1::march(P, rhov, false, false, false, Gt, Dt, dlr);         // default: trsm path (12 >= 10)
+      EXPECT_LE(Dt->lu_trsm_min_nao_, P.nao);
+      p1::march(P, rhov, false, false, false, Gl, Dl, dlr, 1000);   // loop path
+      p1::march(P, rhov, false, true, false, Gf, Df, dlr);          // trsm path, fresh objects
+      double gmax = 0;
+      ZMatrix a(P.nao, P.nao);
+      for (int t = 0; t < P.nt; t++) { Gt.get_ret(t, 0, a); gmax = std::max(gmax, a.cwiseAbs().maxCoeff()); }
+      const double d = p1::maxdiff(Gt, Gl, P.nt, P.nao);
+      EXPECT_GT(d, 0.0) << "the two solve paths should round differently";
+      EXPECT_LT(d, 1e-12 * gmax) << "rho_version=" << rhov;
+      EXPECT_EQ(p1::maxdiff(Gt, Gf, P.nt, P.nao), 0.0) << "rho_version=" << rhov;
+      delete Dt;
+      delete Dl;
+      delete Df;
+    }
   });
 }
 

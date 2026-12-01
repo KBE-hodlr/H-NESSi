@@ -546,7 +546,7 @@ TEST(DysonMemory, CountsAllBuffers) {
       // P1: LU cache of the step matrices (2 nt slots + 1 scratch: factors es complex, nao int pivots; 2 nt flags) and the
       // tv_ret_int batch buffers (tv_chunk = 32: nao*32*nao + 32*r*es complex)
       solver += Zb * ((2.0 * nt + 1) * es + nao * 32 * nao + 32 * r * es) + sizeof(int) * (2.0 * nt + 1) * nao + 2.0 * nt +
-                2 * sizeof(double) + 2 * sizeof(void *);                    // + lu_mu_, lu_h_, lu_sig_, lu_H_
+                2 * sizeof(double) + 2 * sizeof(void *) + sizeof(int);      // + lu_mu_, lu_h_, lu_sig_, lu_H_, lu_trsm_min_nao_
       int lmax = 0;
       while ((2 << lmax) <= nt) lmax++;                                    // floor(log2(nt)) (5 for nt = 37, 38)
       EXPECT_EQ(lmax, 5);

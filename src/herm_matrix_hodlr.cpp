@@ -63,12 +63,14 @@ herm_matrix_hodlr::herm_matrix_hodlr() {
 
 // destructor is defaulted in header
 
-herm_matrix_hodlr::herm_matrix_hodlr(int nt,int r,int nlvl,double svdtol,int size1,int size2,int sig,int k)
+herm_matrix_hodlr::herm_matrix_hodlr(int nt,int r,int nlvl,double svdtol,int size1,int size2,int sig,int k,
+                                     double svddelta)
 {
-    check_geometry_("herm_matrix_hodlr::herm_matrix_hodlr", nt, r, nlvl, svdtol, size1, size2, sig, k);
+    check_geometry_("herm_matrix_hodlr::herm_matrix_hodlr", nt, r, nlvl, svdtol, size1, size2, sig, k, svddelta);
     nt_=nt;
     nlvl_=nlvl;
     svdtol_=svdtol;
+    svddelta_=svddelta;
     size1_=size1;
     size2_=size2;
     ntau_=r;
@@ -110,13 +112,15 @@ herm_matrix_hodlr::herm_matrix_hodlr(int nt,int r,int nlvl,double svdtol,int siz
 
 // HM-C1..HM-C7 (tier 2, LX-2, B23, D2): the geometry every constructor must satisfy.
 void herm_matrix_hodlr::check_geometry_(const char *where, int nt, int r, int nlvl, double svdtol, int size1, int size2,
-                                        int sig, int k) {
+                                        int sig, int k, double svddelta) {
     HNESSI_REQUIRE(1 <= k && k <= KMAX, where, HNESSI_KV(k), HNESSI_KV(KMAX));
     HNESSI_REQUIRE(nt >= k+1, where, HNESSI_KV(nt), HNESSI_KV(k),
                    detail::note{"the bootstrap rows 0..k must exist"});
     HNESSI_REQUIRE(nlvl >= 1 && nlvl < 31 && (1<<nlvl) <= nt, where, HNESSI_KV(nlvl), HNESSI_KV(nt),
                    detail::note{"every HODLR segment needs at least one row: 1 <= nlvl and 2^nlvl <= nt"});
     HNESSI_REQUIRE(std::isfinite(svdtol) && svdtol > 0, where, HNESSI_KV(svdtol));
+    HNESSI_REQUIRE(std::isfinite(svddelta) && svddelta > 0 && svddelta <= 1, where, HNESSI_KV(svddelta),
+                   detail::note{"the TSVD safety factor must satisfy 0 < svddelta <= 1 (WP-H)"});
     HNESSI_REQUIRE(r >= 1, where, HNESSI_KV(r));
     HNESSI_REQUIRE(size1 >= 1 && size1 == size2, where, HNESSI_KV(size1), HNESSI_KV(size2),
                    detail::note{"only square orbital matrices are supported (ISSUES D2)"});
@@ -599,6 +603,11 @@ double herm_matrix_hodlr::get_memory_usage(bool print_memory_usage) {
     geometry += I * ret_corr_index_t_.size();
     // check state (ST-2): gmconv_valid_, gmconv_hash_ (memory rule: every member is counted)
     geometry += (sizeof(gmconv_valid_) + sizeof(gmconv_hash_)) / 1e9;
+    // WP-H: TSVD safety factor
+    geometry += sizeof(svddelta_) / 1e9;
+    // WP-H step 2: updatetsvd scratch (counted with the ret blocks)
+    retdata += Z * (upd_u_.size() + upd_v1_.size() + upd_v2_.size() + upd_q1_.size() + upd_q2_.size() +
+                    upd_qc_.size() + upd_pc_.size() + upd_w_.size() + upd_c_.size());
 
     matdata = D * r_ * size1_ * size2_;
 
@@ -625,12 +634,18 @@ double herm_matrix_hodlr::get_memory_usage(bool print_memory_usage) {
         for(int j = 0; j < size2_; j++) {
           block &R = ret_.data().blocks()[b][i][j];
           block &L = les_.data().blocks()[b][i][j];
-          retdata += Z * (R.U().size() + R.V().size()) + D * R.S().size();
-          lesdata += Z * (L.U().size() + L.V().size()) + D * L.S().size();
+          // + the accumulated truncation error of each block (WP-H, one double); U, V with their allocated capacity
+          // (WP-H step 2; equal to U().size() + V().size() for complete blocks)
+          retdata += R.memory_bytes() / 1e9;
+          lesdata += L.memory_bytes() / 1e9;
         }
       }
     }
   
+    // WP-H step 4: packed factors of the complete blocks
+    retdata += ret_.data().pack_memory_bytes() / 1e9;
+    lesdata += les_.data().pack_memory_bytes() / 1e9;
+
     // ret and les
     double nocompression = 2 * Z * nt_* (nt_+1) / 2. * size1_ * size2_;
     // mixed

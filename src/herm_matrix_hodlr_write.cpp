@@ -7,6 +7,32 @@
 
 namespace h_nessi {
 
+// WP-H step 3: the deferred form of a block that is being built is checkpointed as well (datasets deferred_Uf,
+// deferred_Qu, deferred_V0, deferred_Qv next to the explicit U, S, V), so that a restart continues bitwise like the
+// uninterrupted run. Files without these datasets (all pre-WP-H files) give explicit blocks.
+void herm_matrix_hodlr::write_deferred_(h5e::File &out, const std::string &prelabel, const block &B) {
+  if(!B.deferred()) return;
+  h5e::dump(out, prelabel + "deferred_Uf", ZMatrix(B.Uf_()));
+  h5e::dump(out, prelabel + "deferred_Qu", ZMatrix(B.Qu()));
+  h5e::dump(out, prelabel + "deferred_V0", ZMatrix(B.V0_()));
+  h5e::dump(out, prelabel + "deferred_Qv", ZMatrix(B.Qv()));
+}
+
+void herm_matrix_hodlr::read_deferred_(h5e::File &in, const std::string &prelabel, block &B, const char *where) {
+  if(!in.exist(prelabel + "deferred_Qu")) return;
+  ZMatrix Uf = in.getDataSet(prelabel + "deferred_Uf").read<ZMatrix>();
+  ZMatrix Qu = in.getDataSet(prelabel + "deferred_Qu").read<ZMatrix>();
+  ZMatrix V0 = in.getDataSet(prelabel + "deferred_V0").read<ZMatrix>();
+  ZMatrix Qv = in.getDataSet(prelabel + "deferred_Qv").read<ZMatrix>();
+  const int r = B.epsrank(), m = B.urows();
+  HNESSI_REQUIRE(Qu.cols() == r && Qv.cols() == r && Qu.rows() >= Uf.cols() && Uf.rows() + Qu.rows() - Uf.cols() == m &&
+                 Qv.rows() == V0.cols() && V0.rows() == B.cols(), where, HNESSI_KV(prelabel), HNESSI_KV(r), HNESSI_KV(m),
+                 HNESSI_KV(Uf.rows()), HNESSI_KV(Uf.cols()), HNESSI_KV(Qu.rows()), HNESSI_KV(Qu.cols()),
+                 HNESSI_KV(V0.rows()), HNESSI_KV(V0.cols()), HNESSI_KV(Qv.rows()), HNESSI_KV(Qv.cols()),
+                 detail::note{"inconsistent deferred TSVD data (WP-H)"});
+  B.set_deferred_(Uf, Qu, V0, Qv);
+}
+
 namespace {
 // HM-C11 (tier 2): a checkpoint dataset must have the size implied by the stored geometry
 void require_dataset_size(const char *where, const std::string &name, long long got, long long expected) {
@@ -29,9 +55,13 @@ herm_matrix_hodlr::herm_matrix_hodlr(h5e::File &in, std::string label) :
   tstpmk_ = in.getDataSet(h5_join({label, "tstpmk"})).read<int>();
   built_blocks_ = in.getDataSet(h5_join({label, "built_blocks"})).read<int>();
   can_extrap_ = in.getDataSet(h5_join({label, "can_extrap"})).read<bool>();
+  // WP-H: TSVD safety factor (optional dataset; files written before WP-H have none and used the one-threshold
+  // algorithm, i.e. svddelta = 1)
+  svddelta_ = 1.0;
+  if(in.exist(h5_join({label, "svddelta"}))) svddelta_ = in.getDataSet(h5_join({label, "svddelta"})).read<double>();
   // HM-C11 (scalar part, tier 2): the stored geometry must be one the constructor accepts
   check_geometry_("herm_matrix_hodlr::herm_matrix_hodlr(h5e::File&,label)", nt_, r_, nlvl_, svdtol_, size1_, size2_,
-                  sig_, k_);
+                  sig_, k_, svddelta_);
   const char *where = "herm_matrix_hodlr::herm_matrix_hodlr(h5e::File&,label)";
   HNESSI_REQUIRE(0 <= tstpmk_ && tstpmk_ <= nt_, where, HNESSI_KV(tstpmk_), HNESSI_KV(nt_));
   const long long es = (long long)size1_ * size2_;
@@ -107,8 +137,8 @@ herm_matrix_hodlr::herm_matrix_hodlr(h5e::File &in, std::string label) :
         int epsrank = in.getDataSet(prelabel + "epsrank").read<int>();
         block &B = ret_.data().blocks()[b][i][j];
         B.set_epsrank(epsrank);
-        B.U()       = in.getDataSet(prelabel + "U"      ).read<ZMatrix>();
-        B.V()       = in.getDataSet(prelabel + "V"      ).read<ZMatrix>();
+        B.set_U(in.getDataSet(prelabel + "U").read<ZMatrix>());
+        B.set_V(in.getDataSet(prelabel + "V").read<ZMatrix>());
         auto a = in.getDataSet(prelabel + "S").read<std::vector<double>>();
         // HM-C11 per block: 0 <= epsrank <= min(rows built, cols), U is rows x epsrank, V is cols x epsrank
         HNESSI_REQUIRE(0 <= epsrank && epsrank <= std::min(blklen_[b], B.cols()) && B.U().rows() == blklen_[b] &&
@@ -117,6 +147,7 @@ herm_matrix_hodlr::herm_matrix_hodlr(h5e::File &in, std::string label) :
                        HNESSI_KV(blklen_[b]), HNESSI_KV(B.cols()), HNESSI_KV(B.U().rows()), HNESSI_KV(B.U().cols()),
                        HNESSI_KV(B.V().rows()), HNESSI_KV(B.V().cols()), HNESSI_KV(a.size()));
         B.S() = Eigen::Map<Eigen::VectorXd>(a.data(), epsrank);
+        read_deferred_(in, prelabel, B, where);   // WP-H step 3: a block being built continues in its deferred form
       }
     }
   }
@@ -144,8 +175,8 @@ herm_matrix_hodlr::herm_matrix_hodlr(h5e::File &in, std::string label) :
         int epsrank = in.getDataSet(prelabel + "epsrank").read<int>();
         block &B = les_.data().blocks()[b][i][j];
         B.set_epsrank(epsrank);
-        B.U()       = in.getDataSet(prelabel + "U"      ).read<ZMatrix>();
-        B.V()       = in.getDataSet(prelabel + "V"      ).read<ZMatrix>();
+        B.set_U(in.getDataSet(prelabel + "U").read<ZMatrix>());
+        B.set_V(in.getDataSet(prelabel + "V").read<ZMatrix>());
         auto a = in.getDataSet(prelabel + "S").read<std::vector<double>>();
         // HM-C11 per block: 0 <= epsrank <= min(rows built, cols), U is rows x epsrank, V is cols x epsrank
         HNESSI_REQUIRE(0 <= epsrank && epsrank <= std::min(blklen_[b], B.cols()) && B.U().rows() == blklen_[b] &&
@@ -154,7 +185,29 @@ herm_matrix_hodlr::herm_matrix_hodlr(h5e::File &in, std::string label) :
                        HNESSI_KV(blklen_[b]), HNESSI_KV(B.cols()), HNESSI_KV(B.U().rows()), HNESSI_KV(B.U().cols()),
                        HNESSI_KV(B.V().rows()), HNESSI_KV(B.V().cols()), HNESSI_KV(a.size()));
         B.S() = Eigen::Map<Eigen::VectorXd>(a.data(), epsrank);
+        read_deferred_(in, prelabel, B, where);   // WP-H step 3: a block being built continues in its deferred form
       }
+    }
+  }
+
+  // WP-H: accumulated truncation errors of the blocks (optional datasets ret_trunc_err2 / les_trunc_err2, flat index
+  // b*size1*size2 + i*size2 + j over all nbox blocks; missing in files written before WP-H: the estimates restart at 0)
+  for(int c = 0; c < 2; c++) {
+    const std::string name = c == 0 ? "ret_trunc_err2" : "les_trunc_err2";
+    if(!in.exist(h5_join({label, name}))) continue;
+    std::vector<double> e2 = in.getDataSet(h5_join({label, name})).read<std::vector<double>>();
+    require_dataset_size(where, name.c_str(), e2.size(), (long long)nbox_ * es);
+    for(int b = 0; b < nbox_; b++)
+      for(int i = 0; i < size1_; i++)
+        for(int j = 0; j < size2_; j++)
+          (c == 0 ? ret_.data() : les_.data()).blocks()[b][i][j].set_trunc_err2(e2[(b*size1_ + i)*size2_ + j]);
+  }
+
+  // WP-H step 4: complete blocks are packed as in update_blocks
+  for(int b = 0; b < built_blocks_; b++) {
+    if(blklen_[b] == blkr2_[b]-blkr1_[b]+1) {
+      ret_.data().pack(b, true);
+      les_.data().pack(b, false);
     }
   }
 
@@ -191,6 +244,7 @@ void herm_matrix_hodlr::write_checkpoint_hdf5(h5e::File &out, std::string label)
   h5e::dump(out, h5_join({label, "r"}), r_);
   h5e::dump(out, h5_join({label, "nlvl"}), nlvl_);
   h5e::dump(out, h5_join({label, "svdtol"}), svdtol_);
+  h5e::dump(out, h5_join({label, "svddelta"}), svddelta_);   // WP-H (optional on read: missing = 1)
   h5e::dump(out, h5_join({label, "size1"}), size1_);
   h5e::dump(out, h5_join({label, "size2"}), size2_);
   h5e::dump(out, h5_join({label, "sig"}), sig_);
@@ -219,9 +273,10 @@ void herm_matrix_hodlr::write_checkpoint_hdf5(h5e::File &out, std::string label)
         h5e::dump(out, prelabel + "epsrank", ret_.data().blocks()[b][i][j].epsrank());
         h5e::dump(out, prelabel + "rows", ret_.data().blocks()[b][i][j].rows());
         h5e::dump(out, prelabel + "cols", ret_.data().blocks()[b][i][j].cols());
-        h5e::dump(out, prelabel + "U", ret_.data().blocks()[b][i][j].U());
-        h5e::dump(out, prelabel + "V", ret_.data().blocks()[b][i][j].V());
+        h5e::dump(out, prelabel + "U", ret_.data().blocks()[b][i][j].U_explicit());
+        h5e::dump(out, prelabel + "V", ret_.data().blocks()[b][i][j].V_explicit());
         h5e::dump(out, prelabel + "S", ret_.data().blocks()[b][i][j].S());
+        write_deferred_(out, prelabel, ret_.data().blocks()[b][i][j]);   // WP-H step 3 (blocks being built only)
       }
     }
   }
@@ -243,11 +298,22 @@ void herm_matrix_hodlr::write_checkpoint_hdf5(h5e::File &out, std::string label)
         h5e::dump(out, prelabel + "epsrank", les_.data().blocks()[b][i][j].epsrank());
         h5e::dump(out, prelabel + "rows", les_.data().blocks()[b][i][j].rows());
         h5e::dump(out, prelabel + "cols", les_.data().blocks()[b][i][j].cols());
-        h5e::dump(out, prelabel + "U", les_.data().blocks()[b][i][j].U());
-        h5e::dump(out, prelabel + "V", les_.data().blocks()[b][i][j].V());
+        h5e::dump(out, prelabel + "U", les_.data().blocks()[b][i][j].U_explicit());
+        h5e::dump(out, prelabel + "V", les_.data().blocks()[b][i][j].V_explicit());
         h5e::dump(out, prelabel + "S", les_.data().blocks()[b][i][j].S());
+        write_deferred_(out, prelabel, les_.data().blocks()[b][i][j]);   // WP-H step 3 (blocks being built only)
       }
     }
+  }
+
+  // WP-H: accumulated truncation errors of all blocks (flat b*size1*size2 + i*size2 + j)
+  for(int c = 0; c < 2; c++) {
+    std::vector<double> e2((size_t)nbox_ * size1_ * size2_);
+    for(int b = 0; b < nbox_; b++)
+      for(int i = 0; i < size1_; i++)
+        for(int j = 0; j < size2_; j++)
+          e2[(b*size1_ + i)*size2_ + j] = (c == 0 ? ret_.data() : les_.data()).blocks()[b][i][j].trunc_err2();
+    h5e::dump(out, h5_join({label, c == 0 ? "ret_trunc_err2" : "les_trunc_err2"}), e2);
   }
 
   // Lesser diagonal data
@@ -313,8 +379,8 @@ void herm_matrix_hodlr::write_to_hdf5(h5e::File &out, std::string label, std::st
         h5e::dump(out, prelabel + "epsrank", ret_.data().blocks()[b][i][j].epsrank());
         h5e::dump(out, prelabel + "rows", ret_.data().blocks()[b][i][j].rows());
         h5e::dump(out, prelabel + "cols", ret_.data().blocks()[b][i][j].cols());
-        h5e::dump(out, prelabel + "U", ret_.data().blocks()[b][i][j].U());
-        h5e::dump(out, prelabel + "V", ret_.data().blocks()[b][i][j].V());
+        h5e::dump(out, prelabel + "U", ret_.data().blocks()[b][i][j].U_explicit());
+        h5e::dump(out, prelabel + "V", ret_.data().blocks()[b][i][j].V_explicit());
         h5e::dump(out, prelabel + "S", ret_.data().blocks()[b][i][j].S());
       }
     }
@@ -327,8 +393,8 @@ void herm_matrix_hodlr::write_to_hdf5(h5e::File &out, std::string label, std::st
         h5e::dump(out, prelabel + "epsrank", les_.data().blocks()[b][i][j].epsrank());
         h5e::dump(out, prelabel + "rows", les_.data().blocks()[b][i][j].rows());
         h5e::dump(out, prelabel + "cols", les_.data().blocks()[b][i][j].cols());
-        h5e::dump(out, prelabel + "U", les_.data().blocks()[b][i][j].U());
-        h5e::dump(out, prelabel + "V", les_.data().blocks()[b][i][j].V());
+        h5e::dump(out, prelabel + "U", les_.data().blocks()[b][i][j].U_explicit());
+        h5e::dump(out, prelabel + "V", les_.data().blocks()[b][i][j].V_explicit());
         h5e::dump(out, prelabel + "S", les_.data().blocks()[b][i][j].S());
       }
     }

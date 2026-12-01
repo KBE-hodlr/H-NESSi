@@ -220,6 +220,25 @@ void find_param(char *file, const char *flag, T &x) {
   }
 }
 
+// WP-H: optional parameter. If a line contains "flag", read the following number into x (errors as find_param) and
+// return true; if no line contains it, leave x unchanged (the caller's default) and return false.
+inline bool has_param(char *file, const char *flag) {
+  std::ifstream in(file, std::ios::in);
+  if (!in.good()) throw h_nessi::input_detail::error("has_param", std::string("cannot open file '") + file + "'");
+  char line[INPUT_LINELEN];
+  while (in.getline(line, INPUT_LINELEN)) {
+    uncomment_line(line, INPUT_LINELEN);
+    if (strstr(line, flag)) return true;
+  }
+  return false;
+}
+template <typename T>
+bool find_param_optional(char *file, const char *flag, T &x) {
+  if (!has_param(file, flag)) return false;
+  find_param(file, flag, x);
+  return true;
+}
+
 inline void find_param(char *file, const char *flag, h_nessi::DColVector &x, int dim) {
   try {
     char line[INPUT_LINELEN], *pch;

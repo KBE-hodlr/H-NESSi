@@ -303,23 +303,32 @@ void dyson::les_lesadv_int_0_tstp(int tstp, herm_matrix_hodlr &Sigma, herm_matri
   intstart = pnow_();
   for(int b = 0; b < Sigma.built_blocks(); b++) {
     const auto bstart = pnow_();
-    for( int i = 0; i < nao_; i++) {
-      for( int k = 0; k < nao_; k++) {
-        int blkrows = Sigma.blklen(b);
-        int blkcols = Sigma.les().data().blocks()[b][i][k].cols();
-        int epsrank = Sigma.les().data().blocks()[b][i][k].epsrank();
-        int blkr1 = Sigma.blkr1(b);
-        // DY-T9 (tier 1): the block fits the dyson scratch
-        HNESSI_ASSERT(epsrank*nao_ <= (int)epsnao_tmp_.size(), "dyson::les_lesadv_int_0_tstp", HNESSI_KV(epsrank),
-                      HNESSI_KV(epsnao_tmp_.size()));
-        ZMatrixMap tmp(epsnao_tmp_.data(), epsrank, nao_);
+    if(Sigma.les().data().packed(b)) {   // WP-H step 4: res(c1.., i) += sum_k conj(V_ik) S_ik U_ik^T X_k(r1..)
+      const int blkrows = Sigma.blklen(b), blkcols = Sigma.blkc2(b)-Sigma.blkc1(b)+1, blkr1 = Sigma.blkr1(b);
+      const int c1 = Sigma.blkc1(b);
+      Sigma.les().data().apply_packed(b, true, 1, 2, 1.0, 1, 0, blkcols,
+          [&](int k) { return zv(ZMatrixMap(X_.data() + k*(tstp+1)*nao_ + blkr1*nao_, blkrows, nao_)); },
+          [&](int i) { return zmv(Eigen::Map<Eigen::Matrix<cplx, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>, 0, Eigen::InnerStride<> >(resptr + c1*es_ + i, blkcols, nao_, Eigen::InnerStride<>(nao_))); }, pack_tmp_);
+    } else {
+      for( int i = 0; i < nao_; i++) {
+        for( int k = 0; k < nao_; k++) {
+          int blkrows = Sigma.blklen(b);
+          int blkcols = Sigma.les().data().blocks()[b][i][k].cols();
+          int epsrank = Sigma.les().data().blocks()[b][i][k].epsrank();
+          int blkr1 = Sigma.blkr1(b);
+          // DY-T9 (tier 1): the block fits the dyson scratch
+          HNESSI_ASSERT(epsrank*nao_ <= (int)epsnao_tmp_.size(), "dyson::les_lesadv_int_0_tstp", HNESSI_KV(epsrank),
+                        HNESSI_KV(epsnao_tmp_.size()));
+          ZMatrixMap tmp(epsnao_tmp_.data(), epsrank, nao_);
 
-        tmp.noalias() = ZMatrixMap(Sigma.les().data().blocks()[b][i][k].Udata(), blkrows, epsrank).transpose() * ZMatrixMap(X_.data() + k*(tstp+1)*nao_ + blkr1*nao_, blkrows, nao_);
+          const block &Bl = Sigma.les().data().blocks()[b][i][k];   // WP-H: explicit or deferred form
+          Bl.Ut_mul(zv(ZMatrixMap(X_.data() + k*(tstp+1)*nao_ + blkr1*nao_, blkrows, nao_)), zmv(tmp));
 
-        const double *Sv = Sigma.les().data().blocks()[b][i][k].Sdata();   // P1: S applied to the rows of tmp in place
-        for(int r = 0; r < epsrank; r++) tmp.row(r) *= Sv[r];
+          const double *Sv = Sigma.les().data().blocks()[b][i][k].Sdata();   // P1: S applied to the rows of tmp in place
+          for(int r = 0; r < epsrank; r++) tmp.row(r) *= Sv[r];
 
-        Eigen::Map<Eigen::Matrix<cplx, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>, 0, Eigen::InnerStride<> >(resptr + Sigma.blkc1(b)*es_ + i, blkcols, nao_, Eigen::InnerStride<>(nao_)).noalias() += ZMatrixMap(Sigma.les().data().blocks()[b][i][k].Vdata(), blkcols, epsrank).conjugate() * tmp;
+          Bl.Vc_add(zv(tmp), zmv(Eigen::Map<Eigen::Matrix<cplx, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>, 0, Eigen::InnerStride<> >(resptr + Sigma.blkc1(b)*es_ + i, blkcols, nao_, Eigen::InnerStride<>(nao_))));
+        }
       }
     }
     add_lvl_(tstp, 2, Sigma.blklevel(b), bstart, pnow_());
@@ -331,23 +340,32 @@ void dyson::les_lesadv_int_0_tstp(int tstp, herm_matrix_hodlr &Sigma, herm_matri
   intstart = pnow_();
   for(int b = 0; b < Sigma.built_blocks(); b++) {
     const auto bstart = pnow_();
-    for( int k = 0; k < nao_; k++) {
-      for( int i = 0; i < nao_; i++) {
-        int blkrows = Sigma.blklen(b);
-        int blkcols = Sigma.les().data().blocks()[b][k][i].cols();
-        int epsrank = Sigma.les().data().blocks()[b][k][i].epsrank();
-        int blkr1 = Sigma.blkr1(b);
-        // DY-T9 (tier 1): the block fits the dyson scratch
-        HNESSI_ASSERT(epsrank*nao_ <= (int)epsnao_tmp_.size(), "dyson::les_lesadv_int_0_tstp", HNESSI_KV(epsrank),
-                      HNESSI_KV(epsnao_tmp_.size()));
-        ZMatrixMap tmp(epsnao_tmp_.data(), epsrank, nao_);
+    if(Sigma.les().data().packed(b)) {   // WP-H step 4: res(r1.., i) -= sum_k conj(U_ki) S_ki V_ki^T X_k(c1..)
+      const int blkrows = Sigma.blklen(b), blkcols = Sigma.blkc2(b)-Sigma.blkc1(b)+1;
+      const int r1 = Sigma.blkr1(b), c1 = Sigma.blkc1(b);
+      Sigma.les().data().apply_packed(b, false, 1, 2, 1.0, 2, 0, blkrows,
+          [&](int k) { return zv(ZMatrixMap(X_.data() + k*(tstp+1)*nao_ + c1*nao_, blkcols, nao_)); },
+          [&](int i) { return zmv(Eigen::Map<Eigen::Matrix<cplx, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>, 0, Eigen::InnerStride<> >(resptr + r1*es_ + i, blkrows, nao_, Eigen::InnerStride<>(nao_))); }, pack_tmp_);
+    } else {
+      for( int k = 0; k < nao_; k++) {
+        for( int i = 0; i < nao_; i++) {
+          int blkrows = Sigma.blklen(b);
+          int blkcols = Sigma.les().data().blocks()[b][k][i].cols();
+          int epsrank = Sigma.les().data().blocks()[b][k][i].epsrank();
+          int blkr1 = Sigma.blkr1(b);
+          // DY-T9 (tier 1): the block fits the dyson scratch
+          HNESSI_ASSERT(epsrank*nao_ <= (int)epsnao_tmp_.size(), "dyson::les_lesadv_int_0_tstp", HNESSI_KV(epsrank),
+                        HNESSI_KV(epsnao_tmp_.size()));
+          ZMatrixMap tmp(epsnao_tmp_.data(), epsrank, nao_);
 
-        tmp.noalias() = ZMatrixMap(Sigma.les().data().blocks()[b][k][i].Vdata(), blkcols, epsrank).transpose() * ZMatrixMap(X_.data() + k*(tstp+1)*nao_ + Sigma.blkc1(b)*nao_, blkcols, nao_);
+          const block &Bl = Sigma.les().data().blocks()[b][k][i];   // WP-H: explicit or deferred form
+          Bl.Vt_mul(zv(ZMatrixMap(X_.data() + k*(tstp+1)*nao_ + Sigma.blkc1(b)*nao_, blkcols, nao_)), zmv(tmp));
 
-        const double *Sv = Sigma.les().data().blocks()[b][k][i].Sdata();
-        for(int r = 0; r < epsrank; r++) tmp.row(r) *= Sv[r];
+          const double *Sv = Sigma.les().data().blocks()[b][k][i].Sdata();
+          for(int r = 0; r < epsrank; r++) tmp.row(r) *= Sv[r];
 
-        Eigen::Map<Eigen::Matrix<cplx, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>, 0, Eigen::InnerStride<> >(resptr + Sigma.blkr1(b)*es_ + i, blkrows, nao_, Eigen::InnerStride<>(nao_)).noalias() -= ZMatrixMap(Sigma.les().data().blocks()[b][k][i].Udata(), blkrows, epsrank).conjugate() * tmp;
+          Bl.Uc_sub(zv(tmp), zmv(Eigen::Map<Eigen::Matrix<cplx, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>, 0, Eigen::InnerStride<> >(resptr + Sigma.blkr1(b)*es_ + i, blkrows, nao_, Eigen::InnerStride<>(nao_))));
+        }
       }
     }
     add_lvl_(tstp, 3, Sigma.blklevel(b), bstart, pnow_());

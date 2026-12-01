@@ -92,6 +92,8 @@ private:
   std::vector<cplx> Q_;               /**< storage for timeslice quantities such as history integrals - size (nt+1)*es*/
   std::vector<cplx> M_;               /**< storage for Matrix which is solved when timestepping - size (k+1)*k*es */
   std::vector<cplx> X_;               /**< storage for timeslice quantities such as the G being solved for  - size (nt+1)*es */
+  ZColVector pack_tmp_;               /**< WP-H step 4: work buffer of blocks_list::apply_packed (packed complete blocks;
+                                           grown on demand to (sum of the group ranks + largest group rank) * nao) */
   std::vector<cplx> epsnao_tmp_;      /**< storage for intermediate quantities when applying U,S,V sequentially - size (nt+1)/2*nao
                                            (P1: S is applied in place, the second buffer epsnao_tmp_2_ was removed) */
   std::vector<cplx> iden_;            /**< Identity matrix storage. */
@@ -169,6 +171,10 @@ private:
   std::vector<int> lu_piv_;             /**< (2nt+1)*nao: row interchanges of slot s */
   std::vector<unsigned char> lu_valid_; /**< 2nt: slot s holds a factorisation */
   double lu_mu_ = 0, lu_h_ = 0;         /**< mu and h the cached factorisations were built with */
+  /** WP-H step 5: from this orbital dimension on, the cached factors (always the hand-written partial-pivoting LU) are
+   * applied with Eigen's triangular solves instead of plain loops (crossover nao ~ 9-10 measured on a Perlmutter CPU
+   * node, agent_scratch/wph/lu). A member (not a constant) only so that tests can compare both paths. */
+  int lu_trsm_min_nao_ = 10;
   const void *lu_sig_ = nullptr;        /**< Sigma object the cache was built with (identity only, never dereferenced) */
   const cplx *lu_H_ = nullptr;          /**< h array the cache was built with (identity only) */
   // X = (A^{-1} op(B))^T with A = M (nao x nao, row-major), op(B) = B^T if transB else B; X must not alias M or B. With
@@ -305,9 +311,10 @@ public:
    *        density-matrix equation, a fixed point that the bootstrap iterates internally and the time step needs
    *        the user's corrector loop for, even at fixed Sigma; it stops converging for large h (bootstrap from
    *        h*spread(h(t)) ~ 0.6-1, time step from ~2; see start_diag_rel_tol). 0 = RHO_HORIZONTAL (no such limit).
-   * @param profile whether or not to include profiling (default: 1).
+   * @param profile whether or not to include profiling (default: false; timers cost about 3 % of a Dyson step).
+   *        With profile = false no timer runs and write_timing() writes only rho_version.
    */
-  dyson(int nt, int nao, int k, dlr_info &dlr, bool rho_version=1, bool profile = 1);
+  dyson(int nt, int nao, int k, dlr_info &dlr, bool rho_version=1, bool profile = false);
 
   /**
    * @brief Constructs a dyson object from checkpoint file

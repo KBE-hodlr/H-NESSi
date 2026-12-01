@@ -7,6 +7,7 @@ kpoint::kpoint(int nt,
   int r,
   int nlvl,
   double svdtol,
+  double svddelta,
   int size, 
   double beta, 
   double dt, 
@@ -15,8 +16,8 @@ kpoint::kpoint(int nt,
   lattice_2d_ysymm &latt, 
   double mu,
   double Ainitx):
-  G_(nt, r, nlvl, svdtol, size, size, -1 ,SolverOrder),
-  Sigma_(nt, r, nlvl, svdtol, size, size, -1 ,SolverOrder)
+  G_(nt, r, nlvl, svdtol, size, size, -1 ,SolverOrder, svddelta),
+  Sigma_(nt, r, nlvl, svdtol, size, size, -1 ,SolverOrder, svddelta)
   {
 
     beta_=beta;
@@ -25,6 +26,7 @@ kpoint::kpoint(int nt,
     // ntau_=ntau;
     r_=r;
     svdtol_=svdtol;
+    svddelta_=svddelta;
     nlvl_=nlvl;
     size_=size;
     mu_=mu;
@@ -42,6 +44,7 @@ kpoint::kpoint(int nt,
   int r,
   int nlvl,
   double svdtol,
+  double svddelta,
   int size, 
   double beta, 
   double dt, 
@@ -60,6 +63,7 @@ kpoint::kpoint(int nt,
     // ntau_=ntau;
     r_=r;
     svdtol_=svdtol;
+    svddelta_=svddelta;
     nlvl_=nlvl;
     size_=size;
     mu_=mu;

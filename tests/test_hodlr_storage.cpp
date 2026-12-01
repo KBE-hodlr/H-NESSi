@@ -69,12 +69,13 @@ TEST(LinearAlgebra, IncrementalTsvdReproducesMatrix) {
   ZMatrix M = U1.block(0, 0, rows, ssize) * S * V1.block(0, 0, cols, ssize).adjoint();
   block b(1, cols, 1, epsilon);
   ZRowVector y = M.row(0);
-  b.U() = ZMatrix::Ones(1, 1);
+  b.set_U(ZMatrix::Ones(1, 1));
   b.S() = y.norm() * DMatrix::Ones(1, 1);
-  b.V() = y.adjoint() / y.norm();
+  b.set_V(y.adjoint() / y.norm());
   b.set_rank(1);
-  herm_matrix_hodlr G(rows, r, nlvl, epsilon, size, size, sig, kt);
+  herm_matrix_hodlr G(rows, r, nlvl, epsilon, size, size, sig, kt, 1.0);   // delta = 1: rank = count(S >= eps)
   for (int i = 1; i < rows; i++) TA::updatetsvd(G, b, M.row(i), i);
+  b.materialize();   // WP-H step 3: multiply the deferred rotations out (update_blocks does this when a block is complete)
   DColVector S1;
   svd(M, S1);
   EXPECT_EQ(b.epsrank(), (S1.array() >= epsilon).count());
@@ -702,7 +703,20 @@ TEST(HodlrMemory, MemoryReport_B26) {
     ASSERT_TRUE(ranks_differ) << "test setup must produce different ret and les ranks";
     herm_matrix_hodlr F(nt, r, nlvl, 1e-10, nao, nao, -1, k);
     double blocks = G.get_memory_usage(false) - F.get_memory_usage(false);
-    EXPECT_NEAR(blocks, correct, 1e-9 * correct) << "block contribution of the memory report (GB)";
+    // WP-H step 4: complete blocks keep U, V in the packed storage of their blocks_list, which adds a little metadata
+    // (group offsets, widths); the factors themselves are the same elements
+    double uv = 0;
+    for (int b = 0; b < G.built_blocks(); b++)
+      for (int i = 0; i < nao; i++)
+        for (int j = 0; j < nao; j++)
+          for (auto *B : {&G.ret().data().blocks()[b][i][j], &G.les().data().blocks()[b][i][j]}) {
+            EXPECT_TRUE(B->packed());
+            uv += Z * (B->U().size() + B->V().size());
+          }
+    const double meta = (G.ret().data().pack_memory_bytes() + G.les().data().pack_memory_bytes()) / 1e9 - uv;
+    EXPECT_GE(meta, 0.0);
+    EXPECT_LT(meta, 0.1 * correct);
+    EXPECT_NEAR(blocks, correct + meta, 1e-9 * correct) << "block contribution of the memory report (GB)";
     EXPECT_GT(std::abs(buggy - correct), 1e-3 * correct) << "test setup must distinguish the pre-WP9a formula";
   });
 }

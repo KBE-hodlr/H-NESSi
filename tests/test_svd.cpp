@@ -224,17 +224,18 @@ TEST(SvdB38, UpdatetsvdOnKBad) {
     Q = qr.householderQ() * ZMatrix::Identity(cols, r + 1);
   }
   block b(r, cols, r, svdtol);
-  b.U() = ZMatrix::Identity(r, r);
+  b.set_U(ZMatrix::Identity(r, r));
   b.S() = a.s;
-  b.V() = Q.leftCols(r);
+  b.set_V(Q.leftCols(r));
   b.set_rank(r);
   ZColVector rowH = Q.leftCols(r) * a.w.conjugate().transpose() + a.beta * Q.col(r);
   ZRowVector row = rowH.adjoint();
   ZMatrix B(r + 1, cols);
   B.topRows(r) = a.s.asDiagonal() * Q.leftCols(r).adjoint();
   B.row(r) = row;
-  herm_matrix_hodlr G(64, 1, 2, svdtol, 1, 1, -1, 5);
+  herm_matrix_hodlr G(64, 1, 2, svdtol, 1, 1, -1, 5, 1.0);   // delta = 1: one-threshold rank rule
   TA::updatetsvd(G, b, row, r);
+  b.materialize();   // WP-H step 3: the update leaves the block in the deferred form
   Eigen::JacobiSVD<ZMatrix> jc(K);
   const DColVector sv = jc.singularValues();
   const int rk = b.epsrank();
