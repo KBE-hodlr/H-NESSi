@@ -526,7 +526,9 @@ TEST(TsvdDeferred, LongBuildMatchesReferenceAndStaysOrthonormal) {
   auto orth = [](const ZMatrix &Q) { return (Q.adjoint() * Q - ZMatrix::Identity(Q.cols(), Q.cols())).norm(); };
   const double oR = std::max(orth(R.U), orth(R.V)), oD = std::max(orth(ZMatrix(b.U())), orth(ZMatrix(b.V())));
   std::printf("rank %d, orthogonality reference %.2e, deferred %.2e\n", b.epsrank(), oR, oD);
-  EXPECT_LT(oD, 2e-11);   // the reference itself loses ~5e-12 over 700 rows
+  // the reference itself loses ~4e-11 over 700 rows with JacobiSVD for the small SVD (no_bdcsvd, B38; ~5e-12 with the
+  // former BDCSVD for n >= 40): JacobiSVD's U_A, V_A are orthonormal to ~1e-14 at n ~ 74, BDCSVD's to ~3e-15
+  EXPECT_LT(oD, 1e-10);
   EXPECT_LT(oD, 10 * oR + 1e-13);
 }
 
