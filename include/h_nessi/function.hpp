@@ -86,6 +86,19 @@ public:
    * @param label name of dataset to be created.
    */
   void write_to_hdf5(h5e::File &out, std::string label);
+
+  /**
+   * @brief Read a function written by write_to_hdf5 (dataset label/data of shape (nt+1, size1, size2); output files)
+   * (resize work, doc 12 §6.5: continue a completed run, e.g. its h(t)). Throws h_nessi::precondition_error if the
+   * dataset is missing or not of this shape with size1 == size2 >= 1.
+   */
+  static function read_output_hdf5(h5e::File &in, const std::string &label);
+
+  /**
+   * @brief Change the number of time slices to nt >= 0 (resize work, doc 12 §6.5): slices t = -1..min(nt, nt())-1 are
+   * kept, new slices are zero.
+   */
+  void resize(int nt);
   /**
    * @brief Returns the size of the matrix function (size1 * size2).
    * @return Element size.

@@ -79,6 +79,7 @@ herm_matrix_hodlr::herm_matrix_hodlr(h5e::File &in, std::string label) :
   // algorithm, i.e. svddelta = 1)
   svddelta_ = 1.0;
   if(in.exist(h5_join({label, "svddelta"}))) svddelta_ = in.getDataSet(h5_join({label, "svddelta"})).read<double>();
+  read_tol_history_(in, label);   // resize with a tolerance override (optional datasets)
   // HM-C11 (scalar part, tier 2): the stored geometry must be one the constructor accepts
   check_geometry_("herm_matrix_hodlr::herm_matrix_hodlr(h5e::File&,label)", nt_, r_, nlvl_, svdtol_, size1_, size2_,
                   sig_, k_, svddelta_);
@@ -265,6 +266,7 @@ void herm_matrix_hodlr::write_checkpoint_hdf5(h5e::File &out, std::string label)
   detail::h5dump(out, h5_join({label, "nlvl"}), nlvl_);
   detail::h5dump(out, h5_join({label, "svdtol"}), svdtol_);
   detail::h5dump(out, h5_join({label, "svddelta"}), svddelta_);   // WP-H (optional on read: missing = 1)
+  write_tol_history_(out, label);   // resize with a tolerance override (only if set)
   detail::h5dump(out, h5_join({label, "size1"}), size1_);
   detail::h5dump(out, h5_join({label, "size2"}), size2_);
   detail::h5dump(out, h5_join({label, "sig"}), sig_);
@@ -371,6 +373,11 @@ void herm_matrix_hodlr::write_to_hdf5(h5e::File &out, std::string label, std::st
   detail::h5dump(out, h5_join({label, "k"}), k_);
   detail::h5dump(out, h5_join({label, "tstpmk"}), tstpmk_);
   detail::h5dump(out, h5_join({label, "built_blocks"}), built_blocks_);
+  // resize work: the parameters read_output_hdf5 / from_output_resized need (optional on read; older outputs lack them)
+  detail::h5dump(out, h5_join({label, "sig"}), sig_);
+  detail::h5dump(out, h5_join({label, "svdtol"}), svdtol_);
+  detail::h5dump(out, h5_join({label, "svddelta"}), svddelta_);
+  write_tol_history_(out, label);
 
   if (!out.exist(  h5_join({"geometry", geometry_label, "blkr1"}))) {
     detail::h5dump(out, h5_join({"geometry", geometry_label, "blkr1"}), blkr1_,h5e::DumpMode::Overwrite);

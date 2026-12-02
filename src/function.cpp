@@ -97,6 +97,28 @@ void function::write_to_hdf5(h5e::File &out, std::string label) {
   dset.write_raw(data_.data());
 }
 
+function function::read_output_hdf5(h5e::File &in, const std::string &label) {
+  const char *where = "function::read_output_hdf5";
+  const std::string name = h5_join({label, "data"});
+  bool ok = false;
+  try { ok = in.exist(name); } catch(const std::exception &) { ok = false; }
+  HNESSI_REQUIRE(ok, where, HNESSI_KV(name), detail::note{"dataset missing (not written by function::write_to_hdf5)"});
+  auto ds = in.getDataSet(name);
+  std::vector<size_t> d = ds.getDimensions();
+  HNESSI_REQUIRE(d.size() == 3 && d[0] >= 1 && d[1] >= 1 && d[1] == d[2], where, HNESSI_KV(name), HNESSI_KV(d.size()),
+                 detail::note{"dataset data must have the shape (nt+1, size1, size2), size1 == size2 >= 1"});
+  function f((int)d[0] - 1, (int)d[1], (int)d[2]);
+  ds.read_raw(f.data_.data());
+  return f;
+}
+
+void function::resize(int nt) {
+  HNESSI_REQUIRE(nt >= 0 && size1_ >= 1, "function::resize", HNESSI_KV(nt), HNESSI_KV(size1_),
+                 detail::note{"nt >= 0 on a constructed function"});
+  data_.resize((std::size_t)(nt+1)*element_size_, cplx(0.,0.));
+  nt_ = nt;
+}
+
 void function::set_value(int t, int i, int j, cplx v) {
   (*this)(t, i, j) = v;
 }

@@ -84,6 +84,9 @@ hn_add_test_exe(test_read_inputfile MODULE read_inputfile SOURCES test_read_inpu
 hn_add_test_exe(test_checks MODULE checks SOURCES test_checks.cpp)
 hn_add_test_exe(test_checks_wp6b MODULE checks SOURCES test_checks_wp6b.cpp)
 hn_add_test_exe(test_tv_contractions MODULE tv SOURCES test_tv_contractions.cpp)
+# restart on a longer time grid (herm_matrix_hodlr::resize, doc 12 §6.5); the SC_example-style test uses SC_gf2
+hn_add_test_exe(test_resize MODULE resize SOURCES test_resize.cpp ${PROJECT_SOURCE_DIR}/SC_example/SC_gf2.cpp)
+target_include_directories(test_resize PRIVATE ${PROJECT_SOURCE_DIR}/SC_example)
 
 # NESSi interoperability (WP-N, B8): only with -DINCLUDE_NESSI=ON; labels "unit;nessi;B8" (ctest -L nessi).
 if(INCLUDE_NESSI)

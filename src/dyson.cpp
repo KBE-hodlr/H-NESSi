@@ -162,13 +162,17 @@ void dyson::print_memory_usage(void) {
     std::cout << "==========================================" << std::endl << std::endl;
 }
 
-dyson::dyson(h5e::File &in, std::string label, dlr_info &dlr) :
+dyson::dyson(h5e::File &in, std::string label, dlr_info &dlr, int nt) :
 dlr_(dlr)
  {
   nao_ = in.getDataSet(h5_join({label, "nao"})).read<int>();
   es_ = in.getDataSet(h5_join({label, "es"})).read<int>();
   k_ = in.getDataSet(h5_join({label, "k"})).read<int>();
-  nt_ = in.getDataSet(h5_join({label, "nt"})).read<int>();
+  const int nt_file = in.getDataSet(h5_join({label, "nt"})).read<int>();
+  // resize work: nt >= 0 replaces the stored number of time steps (restart on a longer time grid); the per-step
+  // timings of rows < min(nt, nt_file) are kept
+  HNESSI_REQUIRE(nt == -1 || nt >= 0, "dyson::dyson(h5e::File&,label,dlr,nt)", HNESSI_KV(nt));
+  nt_ = nt < 0 ? nt_file : nt;
   // DY-C3 (tier 2); the Q5 xi/r/beta/eps/lambda comparison follows below (ST-11)
   check_dyson_ctor_("dyson::dyson(h5e::File&,label,dlr)", nt_, nao_, k_, dlr);
   HNESSI_REQUIRE(es_ == nao_*nao_, "dyson::dyson(h5e::File&,label,dlr)", HNESSI_KV(es_), HNESSI_KV(nao_));
@@ -199,15 +203,30 @@ dlr_(dlr)
 
   profile_ = in.getDataSet(h5_join({label, "profile"})).read<bool>();
   timing = profile_ ? in.getDataSet(h5_join({label, "timing"})).read<DMatrix>() : DMatrix::Zero(0,25);
-  HNESSI_REQUIRE(!profile_ || (timing.rows() == nt_ && timing.cols() == 25), "dyson::dyson(h5e::File&,label,dlr)",
-                 HNESSI_KV(timing.rows()), HNESSI_KV(timing.cols()), HNESSI_KV(nt_));
+  HNESSI_REQUIRE(!profile_ || (timing.rows() == nt_file && timing.cols() == 25), "dyson::dyson(h5e::File&,label,dlr)",
+                 HNESSI_KV(timing.rows()), HNESSI_KV(timing.cols()), HNESSI_KV(nt_file));
+  if(profile_ && nt_ != nt_file) {   // resize: keep the rows of the common time steps
+    DMatrix t2 = DMatrix::Zero(nt_, 25);
+    const int n = std::min(nt_, nt_file);
+    t2.topRows(n) = timing.topRows(n);
+    timing.swap(t2);
+  }
   alloc_p1_buffers_();
-  // P1: per-level timing (checkpoints written before P1 have none: it starts at zero)
+  // P1: per-level timing (checkpoints written before P1 have none: it starts at zero). Columns g*tl_lmax + L-1: a
+  // resized object (other tl_lmax = floor(log2(nt))) keeps the levels L <= min(both tl_lmax) of the common rows.
   if(profile_ && in.exist(h5_join({label, "timing_level"}))) {
     DMatrix tl = in.getDataSet(h5_join({label, "timing_level"})).read<DMatrix>();
-    HNESSI_REQUIRE(tl.rows() == timing_lvl_.rows() && tl.cols() == timing_lvl_.cols(), "dyson::dyson(h5e::File&,label,dlr)",
-                   HNESSI_KV(tl.rows()), HNESSI_KV(tl.cols()), HNESSI_KV(timing_lvl_.rows()), HNESSI_KV(timing_lvl_.cols()));
-    timing_lvl_ = tl;
+    int tlf = 1;
+    while((2 << tlf) <= nt_file && tlf < 30) tlf++;   // tl_lmax of the stored object (alloc_p1_buffers_)
+    HNESSI_REQUIRE(tl.rows() == nt_file && tl.cols() == 4 * tlf, "dyson::dyson(h5e::File&,label,dlr)",
+                   HNESSI_KV(tl.rows()), HNESSI_KV(tl.cols()), HNESSI_KV(nt_file), HNESSI_KV(tlf));
+    if(nt_ == nt_file) {
+      timing_lvl_ = tl;
+    } else {
+      const int n = std::min(nt_, nt_file), nl = std::min(tlf, tl_lmax_);
+      for(int g = 0; g < 4; g++)
+        timing_lvl_.block(0, g * tl_lmax_, n, nl) = tl.block(0, g * tlf, n, nl);
+    }
   }
   herm_diag_.assign(nt_+1, 0.0);
   herm_copy_.assign(es_, 0.);

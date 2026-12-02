@@ -105,10 +105,15 @@ class herm_matrix_hodlr{
    * timing and can_extrap. The copy can continue time stepping (update_blocks,
    * dyson_*) exactly like the original. Assignment replaces the target completely,
    * so the geometries of the two objects need not match beforehand.
-   * No move operations are declared: an rvalue source is copied as well.
    */
   herm_matrix_hodlr(const herm_matrix_hodlr &g) = default;
   herm_matrix_hodlr &operator=(const herm_matrix_hodlr &g) = default;
+  /** Move constructor and move assignment (memberwise; added with resize, which builds the resized object next to the
+   * old one and moves it in, and the from_*_resized factories, which return by value). The packed factors of complete
+   * blocks live in heap buffers of the blocks_list that move with it, so the moved-to object is complete and
+   * independent; the moved-from object is left empty (valid only for destruction or assignment). */
+  herm_matrix_hodlr(herm_matrix_hodlr &&g) = default;
+  herm_matrix_hodlr &operator=(herm_matrix_hodlr &&g) = default;
 
   /**
    * Construct from an HDF5 checkpoint file. Reads metadata and data stored
@@ -148,6 +153,11 @@ class herm_matrix_hodlr{
   double svdtol(void) const {return svdtol_;};
   /** WP-H: safety factor of the incremental TSVD (working threshold svddelta*svdtol while a block is built). */
   double svddelta(void) const {return svddelta_;};
+  /** resize with an explicit svdtol override (doc 12 §6.5): the svdtol the archived history was compressed with before
+   * the (last) change; 0 if svdtol was never overridden. Written to checkpoints and outputs as `svdtol_previous`. */
+  double svdtol_previous(void) const {return svdtol_previous_;};
+  /** likewise for svddelta (`svddelta_previous`; 0 = never overridden) */
+  double svddelta_previous(void) const {return svddelta_previous_;};
   /** Set the window start tstpmk (bootstrap reset to 0, restart). Tier 2: 0 <= tstpmk <= nt (HM-C14). */
   void set_tstpmk(int tstpmk) {
     HNESSI_REQUIRE(0 <= tstpmk && tstpmk <= nt_, "herm_matrix_hodlr::set_tstpmk", HNESSI_KV(tstpmk), HNESSI_KV(nt_));
@@ -477,6 +487,117 @@ class herm_matrix_hodlr{
   /** Write GR0 (right boundary) helper data to HDF5 (all rows must be computed: tstp() >= nt()-1, tier 2). */
   void write_GR0_to_hdf5(h5e::File &out, std::string label);
 
+  /**
+   * @name Restart on a longer time grid (resize; doc 12 §6.5)
+   * A run that has stopped (checkpoint, or completed output file) is continued to a later final time: the data of the
+   * computed rows are mapped onto the HODLR partition of a new number of time steps `nt` and levels `nlvl`, and the
+   * object is left in a state from which time stepping continues with the usual loop (update_blocks, extrapolate,
+   * corrector iterations). r, svdtol, svddelta, size1, size2, sig and k are kept.
+   *
+   * Mapping (all cases): every block of the new partition whose first row, first and last column agree with a block
+   * of the old partition, and that has archived exactly as many rows as the old block, takes over the old TSVD state
+   * (U, S, V, the deferred rotations of a block being built, the truncation-error estimate); a new block that is
+   * complete after these rows is completed as in update_blocks (truncation svddelta*svdtol -> svdtol, packing). All
+   * other new blocks are rebuilt by appending the archived rows one by one (the incremental TSVD of update_blocks;
+   * a block that is only partly covered is left as an in-progress block with the right number of rows, in the
+   * deferred form, ready for further rows). The rows are read from the old storage: exactly from the direct
+   * triangles, the correction strip, the left edges and the circular window, from the U S V^H of the old blocks
+   * elsewhere (error ~ the truncation error of the old block, i.e. O(svdtol)). The direct stores, left edges and tv
+   * are filled for the new geometry; values of the old left edges are copied where both geometries keep them.
+   *
+   * Which restarts are bitwise identical to an uninterrupted run at the new nt (report.lossless): a source in the
+   * time-stepping phase (tstpmk()+k() <= nt()-1, e.g. a checkpoint written after a time step, as mpi_example and
+   * SC_example do) whose rows are all copied exactly, i.e. when the new partition refines the old one on the computed
+   * rows: nt' = 2^m nt with nlvl' = nlvl + m (the first nt rows of the new partition are then the old partition), or
+   * any (nt', nlvl') whose blocks and direct triangles coincide with the old ones on rows < tstpmk(). Every other
+   * combination (other partitions, completed outputs, checkpoints taken after the final update_blocks calls) is
+   * accurate to O(svdtol) relative to the block norms (tests: tests/test_resize.cpp).
+   */
+  ///@{
+  /** What resize did (optional output of resize and the from_*_resized factories). */
+  struct resize_report {
+    bool window_kept = false;   ///< true: the window, tstpmk and can_extrap of the source were kept (time-stepping
+                                ///< phase); false: re-windowed to the state after time step tlast (see resize)
+    int tlast = -1;             ///< last computed row (time step) of the source
+    int copied_blocks = 0;      ///< new blocks (with archived rows) that took over an old TSVD state
+    int rebuilt_blocks = 0;     ///< new blocks (with archived rows) rebuilt by appending rows
+    bool lossless = false;      ///< every archived value and block state was copied exactly and the window kept:
+                                ///< the continuation is bitwise identical to an uninterrupted run at the new nt
+    bool tolerance_changed = false;   ///< svdtol or svddelta was overridden (then lossless is false)
+  };
+
+  /**
+   * Rebuild this object in place on a new time grid with `nt` time steps and `nlvl` HODLR levels (doc 12 §6.5).
+   * Two cases, by the state of the object:
+   *  - time-stepping phase, tstpmk()+k() <= nt()-1 (any state of the loop: after a time step, after update_blocks,
+   *    after extrapolate, ...): tstpmk(), the window rows and can_extrap() are kept unchanged (window_kept), so the
+   *    calling program continues with exactly the call it would have made next without the resize. Requires
+   *    nt > tstp() (= tstpmk()+k(), the row the window ends at).
+   *  - after one or more of the final k+1 update_blocks calls (tstpmk()+k() >= nt(); all rows 0..nt()-1 computed):
+   *    the object is put into the state after time step tlast = nt()-1 and before the next update_blocks:
+   *    tstpmk() = tlast-k, the window holds rows tlast-k..tlast (rebuilt from the archive), can_extrap() == false.
+   *    This is the state in which mpi_example and SC_example write their checkpoints; the next calls are
+   *    update_blocks, extrapolate, corrector iterations of time step tlast+1. Requires nt > nt() (old).
+   * Throws h_nessi::precondition_error (nothing changed) if the requirement on nt is violated or (nt, nlvl) is not
+   * a valid geometry (constructor checks). The G^M convolution tensor and its validity are kept. Peak memory: the old
+   * and the new object. `report` (optional) receives what was done.
+   *
+   * Tolerances: by default (svdtol, svddelta < 0) the object keeps its svdtol and svddelta; this is required for a
+   * bitwise continuation. A value > 0 overrides it (opt-in, a warning is printed, report.tolerance_changed, never
+   * lossless): new rows and the blocks built from now on use the new value, the old one is recorded in
+   * svdtol_previous() / svddelta_previous() (and so in later checkpoints and outputs). Tightening cannot recover
+   * accuracy already lost in the stored history (its error floor is the old svdtol, and it enters the new rows through
+   * the memory integrals); loosening is legitimate but degrades all later rows, and blocks in progress then mix both
+   * thresholds (rows compressed with the old working threshold, completion truncation with the new one).
+   */
+  void resize(int nt, int nlvl, resize_report *report = nullptr, double svdtol = -1, double svddelta = -1);
+
+  /**
+   * Read a checkpoint written by write_checkpoint_hdf5 (group `label`) and resize it to (nt, nlvl): the checkpoint
+   * constructor followed by resize(nt, nlvl) (see there for the state of the result and the requirement on nt:
+   * nt > the checkpoint's tstp() for a checkpoint written during time stepping, nt > its nt otherwise).
+   * The checkpoint is verified as by the checkpoint constructor (precondition_error for a corrupt file or a missing
+   * dataset). Bitwise continuation for a refining geometry (see the group description).
+   */
+  static herm_matrix_hodlr from_checkpoint_resized(h5e::File &in, const std::string &label, int nt, int nlvl,
+                                                   resize_report *report = nullptr, double svdtol = -1,
+                                                   double svddelta = -1);
+
+  /**
+   * Read the object `label` of a completed-run output file written by write_to_hdf5 (all k+1 final update_blocks
+   * calls made: tstpmk == nt in the file) as an object of the file's geometry. The output does not contain sig, svdtol
+   * and svddelta (files written before the resize work) or the G^M convolution tensor, the correction strip and the
+   * left edges: sig is an argument (checked against the file if it stores it, which write_to_hdf5 does since the
+   * resize work); svdtol, svddelta < 0 (default) are taken from the file (written since the resize work; an older file
+   * needs svdtol as an argument, and its svddelta defaults to default_svddelta with a warning), a value > 0 must
+   * agree with the file if it stores one (it describes the file; to change the tolerance use the override arguments
+   * of from_output_resized / resize). The strip and the edges are rebuilt from the blocks (the strip and the
+   * retarded edge to the block accuracy instead of exactly; the bootstrap continuation entries G^R(t,t'), t < t' <= k,
+   * of rows t < k are not in the output and are set to zero: they are not read after the bootstrap), and the
+   * convolution tensor is marked invalid: call initGMConvTensor(dlr) before the solvers use the object (they throw
+   * h_nessi::state_error otherwise). geometry_label: the one passed to write_to_hdf5 (its geometry group is compared
+   * with the file's nt/nlvl when present). All rows are archived (tstpmk() == nt()); every getter works for rows
+   * 0..nt-1. Throws precondition_error for an incomplete output (tstpmk < nt), a missing dataset or inconsistent
+   * sizes (size1 != size2, shapes not matching nt/nlvl/r/k, sig/svdtol/svddelta differing from the file).
+   */
+  static herm_matrix_hodlr read_output_hdf5(h5e::File &in, const std::string &label, int sig, double svdtol = -1,
+                                            double svddelta = -1, const std::string &geometry_label = "");
+
+  /**
+   * read_output_hdf5 followed by resize(nt, nlvl): continue a completed run (old nt) to nt > old nt. The result is in
+   * the state after time step old nt - 1 (window rows old nt-1-k .. old nt-1 rebuilt from the archive, can_extrap()
+   * false; next calls update_blocks, extrapolate, ...). Never bitwise (the output holds the blocks truncated to
+   * svdtol, not the in-progress TSVD states of the uninterrupted run): accurate to O(svdtol). Call
+   * initGMConvTensor(dlr) on the result before time stepping (see read_output_hdf5). svdtol, svddelta: those of the
+   * file (as for read_output_hdf5; < 0 = from the file); new_svdtol, new_svddelta > 0: opt-in override (see resize).
+   */
+  static herm_matrix_hodlr from_output_resized(h5e::File &in, const std::string &label, int nt, int nlvl, int sig,
+                                               double svdtol = -1, double svddelta = -1,
+                                               const std::string &geometry_label = "",
+                                               resize_report *report = nullptr, double new_svdtol = -1,
+                                               double new_svddelta = -1);
+  ///@}
+
   /** Print a small report on memory usage (compressed and full) to stdout. 
   *   Returns total memory usage in GB.
   */
@@ -495,6 +616,19 @@ class herm_matrix_hodlr{
 
   /** Initialize internal geometry arrays for nt_ = nt and nlvl_ = nlvl (k_, size1_, size2_ must be set). */
   void init_shape(int nt,int nlvl);
+
+  /// @private update_blocks and the row replay of resize: archive row tstpmk_ from its slot; blocks b with
+  /// (*preset)[b] != 0 hold copied TSVD states and only advance their row count
+  void archive_row_(Integration::Integrator &I, const std::vector<char> *preset);
+  /// @private completion of block b (materialize, truncate to svdtol, shrink, pack), as at the last row in update_blocks
+  void complete_block_(int b);
+  /// @private resize: fill this freshly constructed object (new geometry) from `old` (doc 12 §6.5)
+  void rebuild_from_(herm_matrix_hodlr &old, bool keep_window, int tlast, resize_report &rep);
+  /// @private resize: write / read svdtol_previous, svddelta_previous (only written when set)
+  void write_tol_history_(h5e::File &out, const std::string &label) const;
+  void read_tol_history_(h5e::File &in, const std::string &label);
+  /// @private resize: copy the TSVD state (explicit or deferred factors, S, rank, error estimate) of src into dst
+  static void copy_block_state_(const block &src, block &dst);
 
   /** Modified Gram-Schmidt used by low-rank updates. Returns
    * pre-normalization norm of vector x
@@ -660,6 +794,8 @@ class herm_matrix_hodlr{
     double svdtol_; 
     /// @private WP-H: safety factor of the incremental TSVD, 0 < svddelta_ <= 1 (working threshold svddelta_*svdtol_)
     double svddelta_ = default_svddelta;
+    /// @private resize with a tolerance override: previous svdtol / svddelta (0 = never overridden)
+    double svdtol_previous_ = 0, svddelta_previous_ = 0;
     /// @private
     /** \brief <b> Maximum number of time steps.</b> */
     int nt_; 
