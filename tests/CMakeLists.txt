@@ -74,6 +74,7 @@ hn_add_test_exe(test_free_extrap MODULE free_extrap SOURCES test_free_extrap.cpp
 hn_add_test_exe(test_hodlr_storage MODULE storage SOURCES test_hodlr_storage.cpp)
 hn_add_test_exe(test_svd MODULE linalg SOURCES test_svd.cpp)
 hn_add_test_exe(test_tsvd_update MODULE storage SOURCES test_tsvd_update.cpp)
+hn_add_test_exe(test_h5io MODULE storage SOURCES test_h5io.cpp)   # P4a: HDF5 write helpers, writer layouts
 target_compile_definitions(test_svd PRIVATE HN_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 hn_add_test_exe(test_timestep MODULE timestep SOURCES test_timestep.cpp)
 hn_add_test_exe(test_bootstrap MODULE bootstrap SOURCES test_bootstrap.cpp)

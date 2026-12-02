@@ -632,7 +632,7 @@ class herm_matrix_hodlr{
     /// @private WP-H step 3: bring a block into the deferred form (doc 12 §4.3)
     void enter_deferred_(block &B);
     /// @private WP-H step 3: checkpoint I/O of the deferred form of a block that is being built
-    static void write_deferred_(h5e::File &out, const std::string &prelabel, const block &B);
+    static std::size_t write_deferred_(h5e::File &out, const std::string &prelabel, const block &B);
     static void read_deferred_(h5e::File &in, const std::string &prelabel, block &B, const char *where);
 // #########################   DATA   ################################
 

@@ -10,12 +10,15 @@ namespace h_nessi {
 // WP-H step 3: the deferred form of a block that is being built is checkpointed as well (datasets deferred_Uf,
 // deferred_Qu, deferred_V0, deferred_Qv next to the explicit U, S, V), so that a restart continues bitwise like the
 // uninterrupted run. Files without these datasets (all pre-WP-H files) give explicit blocks.
-void herm_matrix_hodlr::write_deferred_(h5e::File &out, const std::string &prelabel, const block &B) {
-  if(!B.deferred()) return;
-  h5e::dump(out, prelabel + "deferred_Uf", ZMatrix(B.Uf_()));
-  h5e::dump(out, prelabel + "deferred_Qu", ZMatrix(B.Qu()));
-  h5e::dump(out, prelabel + "deferred_V0", ZMatrix(B.V0_()));
-  h5e::dump(out, prelabel + "deferred_Qv", ZMatrix(B.Qv()));
+// Returns the payload bytes written (for the flush interval of the block loops, P4a).
+std::size_t herm_matrix_hodlr::write_deferred_(h5e::File &out, const std::string &prelabel, const block &B) {
+  if(!B.deferred()) return 0;
+  ZMatrix Uf(B.Uf_()), Qu(B.Qu()), V0(B.V0_()), Qv(B.Qv());
+  detail::h5dump(out, prelabel + "deferred_Uf", Uf);
+  detail::h5dump(out, prelabel + "deferred_Qu", Qu);
+  detail::h5dump(out, prelabel + "deferred_V0", V0);
+  detail::h5dump(out, prelabel + "deferred_Qv", Qv);
+  return sizeof(cplx) * (std::size_t)(Uf.size() + Qu.size() + V0.size() + Qv.size());
 }
 
 void herm_matrix_hodlr::read_deferred_(h5e::File &in, const std::string &prelabel, block &B, const char *where) {
@@ -34,6 +37,23 @@ void herm_matrix_hodlr::read_deferred_(h5e::File &in, const std::string &prelabe
 }
 
 namespace {
+// One block of the ret/les block lists (datasets epsrank, rows, cols, U, V, S under prelabel); returns the payload
+// bytes written (for the flush interval of the block loops, P4a).
+std::size_t write_block_(h5e::File &out, const std::string &prelabel, const block &B) {
+  const ZMatrix U = B.U_explicit(), V = B.V_explicit();
+  detail::h5dump(out, prelabel + "epsrank", B.epsrank());
+  detail::h5dump(out, prelabel + "rows", B.rows());
+  detail::h5dump(out, prelabel + "cols", B.cols());
+  detail::h5dump(out, prelabel + "U", U);
+  detail::h5dump(out, prelabel + "V", V);
+  detail::h5dump(out, prelabel + "S", B.S());
+  return sizeof(cplx) * (std::size_t)(U.size() + V.size()) + sizeof(double) * (std::size_t)B.S().size() + 3 * sizeof(int);
+}
+
+// P4a: the block loops flush the file after about this much block payload (at block boundaries), so that the dirty
+// metadata stays well below HDF5's default metadata cache and is written in few large writes.
+constexpr std::size_t block_flush_bytes = std::size_t(1) << 20;
+
 // HM-C11 (tier 2): a checkpoint dataset must have the size implied by the stored geometry
 void require_dataset_size(const char *where, const std::string &name, long long got, long long expected) {
   HNESSI_REQUIRE(got == expected, where, HNESSI_KV(name), HNESSI_KV(got), HNESSI_KV(expected),
@@ -237,71 +257,66 @@ herm_matrix_hodlr::herm_matrix_hodlr(h5e::File &in, std::string label) :
 
 void herm_matrix_hodlr::write_checkpoint_hdf5(h5e::File &out, std::string label) {
   // checkpoint format version (2: GMConvTensMatrix built with the xi factor, bosonic sign fix; 3: no tv_trans)
-  h5e::dump(out, h5_join({label, "format_version"}), checkpoint_format_version);
+  detail::h5dump(out, h5_join({label, "format_version"}), checkpoint_format_version);
 
   // scalar parameters
-  h5e::dump(out, h5_join({label, "nt"}), nt_);
-  h5e::dump(out, h5_join({label, "r"}), r_);
-  h5e::dump(out, h5_join({label, "nlvl"}), nlvl_);
-  h5e::dump(out, h5_join({label, "svdtol"}), svdtol_);
-  h5e::dump(out, h5_join({label, "svddelta"}), svddelta_);   // WP-H (optional on read: missing = 1)
-  h5e::dump(out, h5_join({label, "size1"}), size1_);
-  h5e::dump(out, h5_join({label, "size2"}), size2_);
-  h5e::dump(out, h5_join({label, "sig"}), sig_);
-  h5e::dump(out, h5_join({label, "k"}), k_);
-  h5e::dump(out, h5_join({label, "tstpmk"}), tstpmk_);
-  h5e::dump(out, h5_join({label, "built_blocks"}), built_blocks_);
-  h5e::dump(out, h5_join({label, "can_extrap"}), can_extrap_);
+  detail::h5dump(out, h5_join({label, "nt"}), nt_);
+  detail::h5dump(out, h5_join({label, "r"}), r_);
+  detail::h5dump(out, h5_join({label, "nlvl"}), nlvl_);
+  detail::h5dump(out, h5_join({label, "svdtol"}), svdtol_);
+  detail::h5dump(out, h5_join({label, "svddelta"}), svddelta_);   // WP-H (optional on read: missing = 1)
+  detail::h5dump(out, h5_join({label, "size1"}), size1_);
+  detail::h5dump(out, h5_join({label, "size2"}), size2_);
+  detail::h5dump(out, h5_join({label, "sig"}), sig_);
+  detail::h5dump(out, h5_join({label, "k"}), k_);
+  detail::h5dump(out, h5_join({label, "tstpmk"}), tstpmk_);
+  detail::h5dump(out, h5_join({label, "built_blocks"}), built_blocks_);
+  detail::h5dump(out, h5_join({label, "can_extrap"}), can_extrap_);
 
   // Matsubara data
-  h5e::dump(out, h5_join({label, "mat"}), DMatrixMap(mat_.data(), r_, size1_*size2_));
-  h5e::dump(out, h5_join({label, "GMConvTensMatrix"}), GMConvTensMatrix_);
-  h5e::dump(out, h5_join({label, "gmconv_valid"}), int(gmconv_current() ? 1 : 0));
+  detail::h5dump(out, h5_join({label, "mat"}), DMatrixMap(mat_.data(), r_, size1_*size2_));
+  detail::h5dump(out, h5_join({label, "GMConvTensMatrix"}), GMConvTensMatrix_);
+  detail::h5dump(out, h5_join({label, "gmconv_valid"}), int(gmconv_current() ? 1 : 0));
 
   // Current timestep data
-  h5e::dump(out, h5_join({label, "curr_timestep_ret"}), curr_timestep_ret_);
-  h5e::dump(out, h5_join({label, "curr_timestep_les"}), curr_timestep_les_);
+  detail::h5dump(out, h5_join({label, "curr_timestep_ret"}), curr_timestep_ret_);
+  detail::h5dump(out, h5_join({label, "curr_timestep_les"}), curr_timestep_les_);
 
   // Number of rows each block has built
-  h5e::dump(out, h5_join({label, "blklen"}), blklen_);
+  detail::h5dump(out, h5_join({label, "blklen"}), blklen_);
 
   // Retarded block data
+  detail::h5_flush_every fl{out, block_flush_bytes};   // P4a
   for(int b = 0; b < built_blocks_; b++) {
     for(int i = 0; i < size1_; i++) {
       for(int j = 0; j < size2_; j++) {
         std::string prelabel = h5_join({label, "ret", std::to_string(b)+"_"+std::to_string(i)+"_"+std::to_string(j)}) + "/";
-        h5e::dump(out, prelabel + "epsrank", ret_.data().blocks()[b][i][j].epsrank());
-        h5e::dump(out, prelabel + "rows", ret_.data().blocks()[b][i][j].rows());
-        h5e::dump(out, prelabel + "cols", ret_.data().blocks()[b][i][j].cols());
-        h5e::dump(out, prelabel + "U", ret_.data().blocks()[b][i][j].U_explicit());
-        h5e::dump(out, prelabel + "V", ret_.data().blocks()[b][i][j].V_explicit());
-        h5e::dump(out, prelabel + "S", ret_.data().blocks()[b][i][j].S());
-        write_deferred_(out, prelabel, ret_.data().blocks()[b][i][j]);   // WP-H step 3 (blocks being built only)
+        const block &B = ret_.data().blocks()[b][i][j];
+        std::size_t nbytes = write_block_(out, prelabel, B);
+        nbytes += write_deferred_(out, prelabel, B);   // WP-H step 3 (blocks being built only)
+        fl.add(nbytes);   // P4a: flush every ~1 MiB of block payload, at block boundaries
       }
     }
   }
   
   // Retarded diagonal data
-  h5e::dump(out, h5_join({label, "ret", "dirtricol"}), ZMatrixMap(ret_.dirtricol(), ndir_*size1_*size2_, 1));
+  detail::h5dump(out, h5_join({label, "ret", "dirtricol"}), ZMatrixMap(ret_.dirtricol(), ndir_*size1_*size2_, 1));
 
   // Retarded data k below diagonal
-  h5e::dump(out, h5_join({label, "ret", "ret_corr_below_tri"}), ret_corr_below_tri_);
+  detail::h5dump(out, h5_join({label, "ret", "ret_corr_below_tri"}), ret_corr_below_tri_);
 
   // Retarded data on left edge
-  h5e::dump(out, h5_join({label, "ret_left_edge"}), ret_left_edge_);
+  detail::h5dump(out, h5_join({label, "ret_left_edge"}), ret_left_edge_);
 
   // Les block data
   for(int b = 0; b < built_blocks_; b++) {
     for(int i = 0; i < size1_; i++) {
       for(int j = 0; j < size2_; j++) {
         std::string prelabel = h5_join({label, "les", std::to_string(b)+"_"+std::to_string(i)+"_"+std::to_string(j)}) + "/";
-        h5e::dump(out, prelabel + "epsrank", les_.data().blocks()[b][i][j].epsrank());
-        h5e::dump(out, prelabel + "rows", les_.data().blocks()[b][i][j].rows());
-        h5e::dump(out, prelabel + "cols", les_.data().blocks()[b][i][j].cols());
-        h5e::dump(out, prelabel + "U", les_.data().blocks()[b][i][j].U_explicit());
-        h5e::dump(out, prelabel + "V", les_.data().blocks()[b][i][j].V_explicit());
-        h5e::dump(out, prelabel + "S", les_.data().blocks()[b][i][j].S());
-        write_deferred_(out, prelabel, les_.data().blocks()[b][i][j]);   // WP-H step 3 (blocks being built only)
+        const block &B = les_.data().blocks()[b][i][j];
+        std::size_t nbytes = write_block_(out, prelabel, B);
+        nbytes += write_deferred_(out, prelabel, B);   // WP-H step 3 (blocks being built only)
+        fl.add(nbytes);   // P4a: flush every ~1 MiB of block payload, at block boundaries
       }
     }
   }
@@ -313,20 +328,21 @@ void herm_matrix_hodlr::write_checkpoint_hdf5(h5e::File &out, std::string label)
       for(int i = 0; i < size1_; i++)
         for(int j = 0; j < size2_; j++)
           e2[(b*size1_ + i)*size2_ + j] = (c == 0 ? ret_.data() : les_.data()).blocks()[b][i][j].trunc_err2();
-    h5e::dump(out, h5_join({label, c == 0 ? "ret_trunc_err2" : "les_trunc_err2"}), e2);
+    detail::h5dump(out, h5_join({label, c == 0 ? "ret_trunc_err2" : "les_trunc_err2"}), e2);
   }
 
   // Lesser diagonal data
-  h5e::dump(out, h5_join({label, "les_dir_square"}), les_dir_square_);
+  detail::h5dump(out, h5_join({label, "les_dir_square"}), les_dir_square_);
 
   // Lesser data on left edge
-  h5e::dump(out, h5_join({label, "les_left_edge"}), les_left_edge_);
+  detail::h5dump(out, h5_join({label, "les_left_edge"}), les_left_edge_);
 
   // TV data
-  h5e::dump(out, h5_join({label, "tv"}), tv_.data_vector());
+  detail::h5dump(out, h5_join({label, "tv"}), tv_.data_vector());
 
   // timing
-  h5e::dump(out, h5_join({label, "timing"}), timing);
+  detail::h5dump(out, h5_join({label, "timing"}), timing);
+  out.flush();   // P4a: the object is on disk when the writer returns (as with H5Easy's per-dataset flush before)
 }
 
 void herm_matrix_hodlr::write_to_hdf5(h5e::File &out, std::string label, std::string geometry_label) {
@@ -344,44 +360,41 @@ void herm_matrix_hodlr::write_to_hdf5(h5e::File &out, std::string label, std::st
                    HNESSI_KV(nbox_), detail::note{"geometry/<geometry_label> already holds a different geometry (other "
                                                   "nt or nlvl): pass a different geometry_label"});
   }
-  h5e::dump(out, h5_join({label, "nt"}), nt_);
-  h5e::dump(out, h5_join({label, "r"}), r_);
-  h5e::dump(out, h5_join({label, "size1"}), size1_);
-  h5e::dump(out, h5_join({label, "size2"}), size2_);
-  h5e::dump(out, h5_join({label, "ndir"}), ndir_);
-  h5e::dump(out, h5_join({label, "nbox"}), nbox_);
-  h5e::dump(out, h5_join({label, "nlvl"}), nlvl_);
-  h5e::dump(out, h5_join({label, "maxdir"}), maxdir_);
-  h5e::dump(out, h5_join({label, "k"}), k_);
-  h5e::dump(out, h5_join({label, "tstpmk"}), tstpmk_);
-  h5e::dump(out, h5_join({label, "built_blocks"}), built_blocks_);
+  detail::h5dump(out, h5_join({label, "nt"}), nt_);
+  detail::h5dump(out, h5_join({label, "r"}), r_);
+  detail::h5dump(out, h5_join({label, "size1"}), size1_);
+  detail::h5dump(out, h5_join({label, "size2"}), size2_);
+  detail::h5dump(out, h5_join({label, "ndir"}), ndir_);
+  detail::h5dump(out, h5_join({label, "nbox"}), nbox_);
+  detail::h5dump(out, h5_join({label, "nlvl"}), nlvl_);
+  detail::h5dump(out, h5_join({label, "maxdir"}), maxdir_);
+  detail::h5dump(out, h5_join({label, "k"}), k_);
+  detail::h5dump(out, h5_join({label, "tstpmk"}), tstpmk_);
+  detail::h5dump(out, h5_join({label, "built_blocks"}), built_blocks_);
 
   if (!out.exist(  h5_join({"geometry", geometry_label, "blkr1"}))) {
-    h5e::dump(out, h5_join({"geometry", geometry_label, "blkr1"}), blkr1_,h5e::DumpMode::Overwrite);
-    h5e::dump(out, h5_join({"geometry", geometry_label, "blkr2"}), blkr2_,h5e::DumpMode::Overwrite);
-    h5e::dump(out, h5_join({"geometry", geometry_label, "blkc1"}), blkc1_,h5e::DumpMode::Overwrite);
-    h5e::dump(out, h5_join({"geometry", geometry_label, "blkc2"}), blkc2_,h5e::DumpMode::Overwrite);
-    h5e::dump(out, h5_join({"geometry", geometry_label, "blklevel"}), blklevel_,h5e::DumpMode::Overwrite);
-    h5e::dump(out, h5_join({"geometry", geometry_label, "blkdirheight"}), blkdirheight_,h5e::DumpMode::Overwrite);
-    h5e::dump(out, h5_join({"geometry", geometry_label, "blkndirstart"}), blkndirstart_,h5e::DumpMode::Overwrite);
-    h5e::dump(out, h5_join({"geometry", geometry_label, "c1_dir"}), c1_dir_,h5e::DumpMode::Overwrite);
-    h5e::dump(out, h5_join({"geometry", geometry_label, "r2_dir"}), r2_dir_,h5e::DumpMode::Overwrite);
-    h5e::dump(out, h5_join({"geometry", geometry_label, "ntri"}), ntri_,h5e::DumpMode::Overwrite);
-    h5e::dump(out, h5_join({"geometry", geometry_label, "blklen"}), blklen_,h5e::DumpMode::Overwrite);
+    detail::h5dump(out, h5_join({"geometry", geometry_label, "blkr1"}), blkr1_,h5e::DumpMode::Overwrite);
+    detail::h5dump(out, h5_join({"geometry", geometry_label, "blkr2"}), blkr2_,h5e::DumpMode::Overwrite);
+    detail::h5dump(out, h5_join({"geometry", geometry_label, "blkc1"}), blkc1_,h5e::DumpMode::Overwrite);
+    detail::h5dump(out, h5_join({"geometry", geometry_label, "blkc2"}), blkc2_,h5e::DumpMode::Overwrite);
+    detail::h5dump(out, h5_join({"geometry", geometry_label, "blklevel"}), blklevel_,h5e::DumpMode::Overwrite);
+    detail::h5dump(out, h5_join({"geometry", geometry_label, "blkdirheight"}), blkdirheight_,h5e::DumpMode::Overwrite);
+    detail::h5dump(out, h5_join({"geometry", geometry_label, "blkndirstart"}), blkndirstart_,h5e::DumpMode::Overwrite);
+    detail::h5dump(out, h5_join({"geometry", geometry_label, "c1_dir"}), c1_dir_,h5e::DumpMode::Overwrite);
+    detail::h5dump(out, h5_join({"geometry", geometry_label, "r2_dir"}), r2_dir_,h5e::DumpMode::Overwrite);
+    detail::h5dump(out, h5_join({"geometry", geometry_label, "ntri"}), ntri_,h5e::DumpMode::Overwrite);
+    detail::h5dump(out, h5_join({"geometry", geometry_label, "blklen"}), blklen_,h5e::DumpMode::Overwrite);
   }
 
   write_mat_to_hdf5(out, label);
 
+  detail::h5_flush_every fl{out, block_flush_bytes};   // P4a
   for(int b = 0; b < nbox_; b++) {
     for(int i = 0; i < size1_; i++) {
       for(int j = 0; j < size2_; j++) {
         std::string prelabel = h5_join({label, "ret", std::to_string(b)+"_"+std::to_string(i)+"_"+std::to_string(j)}) + "/";
-        h5e::dump(out, prelabel + "epsrank", ret_.data().blocks()[b][i][j].epsrank());
-        h5e::dump(out, prelabel + "rows", ret_.data().blocks()[b][i][j].rows());
-        h5e::dump(out, prelabel + "cols", ret_.data().blocks()[b][i][j].cols());
-        h5e::dump(out, prelabel + "U", ret_.data().blocks()[b][i][j].U_explicit());
-        h5e::dump(out, prelabel + "V", ret_.data().blocks()[b][i][j].V_explicit());
-        h5e::dump(out, prelabel + "S", ret_.data().blocks()[b][i][j].S());
+        const block &B = ret_.data().blocks()[b][i][j];
+        fl.add(write_block_(out, prelabel, B));   // P4a: flush every ~1 MiB of block payload, at block boundaries
       }
     }
   }
@@ -390,12 +403,8 @@ void herm_matrix_hodlr::write_to_hdf5(h5e::File &out, std::string label, std::st
     for(int i = 0; i < size1_; i++) {
       for(int j = 0; j < size2_; j++) {
         std::string prelabel = h5_join({label, "les", std::to_string(b)+"_"+std::to_string(i)+"_"+std::to_string(j)}) + "/";
-        h5e::dump(out, prelabel + "epsrank", les_.data().blocks()[b][i][j].epsrank());
-        h5e::dump(out, prelabel + "rows", les_.data().blocks()[b][i][j].rows());
-        h5e::dump(out, prelabel + "cols", les_.data().blocks()[b][i][j].cols());
-        h5e::dump(out, prelabel + "U", les_.data().blocks()[b][i][j].U_explicit());
-        h5e::dump(out, prelabel + "V", les_.data().blocks()[b][i][j].V_explicit());
-        h5e::dump(out, prelabel + "S", les_.data().blocks()[b][i][j].S());
+        const block &B = les_.data().blocks()[b][i][j];
+        fl.add(write_block_(out, prelabel, B));   // P4a: flush every ~1 MiB of block payload, at block boundaries
       }
     }
   }
@@ -407,7 +416,7 @@ void herm_matrix_hodlr::write_to_hdf5(h5e::File &out, std::string label, std::st
     static_cast<size_t>(size2_),
     static_cast<size_t>(len_les_dir_square_)
   };
-  auto dset_les = out.createDataSet<cplx>(h5_join({label, "les", "dir"}), HighFive::DataSpace(les_dir_shape));
+  auto dset_les = detail::h5create<cplx>(out, h5_join({label, "les", "dir"}), les_dir_shape);
   dset_les.write_raw(les_dir_square_.data());
 
   // ret_dir is (z,i,j), where z starts at diagonal and goes downwards
@@ -416,7 +425,7 @@ void herm_matrix_hodlr::write_to_hdf5(h5e::File &out, std::string label, std::st
     static_cast<size_t>(size1_),
     static_cast<size_t>(size2_)
   };
-  auto dset_ret = out.createDataSet<cplx>(h5_join({label, "ret", "dirtricol"}), HighFive::DataSpace(ret_dir_shape));
+  auto dset_ret = detail::h5create<cplx>(out, h5_join({label, "ret", "dirtricol"}), ret_dir_shape);
   dset_ret.write_raw(ret_.dirtricol());
 
   // TV data
@@ -426,11 +435,12 @@ void herm_matrix_hodlr::write_to_hdf5(h5e::File &out, std::string label, std::st
     static_cast<size_t>(size1_),
     static_cast<size_t>(size2_)
   };
-  auto dset = out.createDataSet<cplx>(h5_join({label, "tv"}), HighFive::DataSpace(shape));
+  auto dset = detail::h5create<cplx>(out, h5_join({label, "tv"}), shape);
   dset.write_raw(tv_.data_vector().data()); 
 
   // timing
-  h5e::dump(out, h5_join({label, "timing"}), timing);
+  detail::h5dump(out, h5_join({label, "timing"}), timing);
+  out.flush();   // P4a: the object is on disk when the writer returns (as with H5Easy's per-dataset flush before)
 }
 
 // HM-W4, HM-W5 (tier 2): writers that read every row 0..nt-1
@@ -452,7 +462,7 @@ void herm_matrix_hodlr::write_rho_to_hdf5(h5e::File &out, std::string label, dlr
     static_cast<size_t>(size1_),
     static_cast<size_t>(size2_)
   };
-  auto dset = out.createDataSet<cplx>(label, HighFive::DataSpace(shape));
+  auto dset = detail::h5create<cplx>(out, label, shape);
   dset.write_raw(rho_t.data());
 }
 
@@ -474,9 +484,9 @@ void herm_matrix_hodlr::write_rank_to_hdf5(h5e::File &out, std::string label) {
     static_cast<size_t>(size1_),
     static_cast<size_t>(size2_)
   };
-  auto dset = out.createDataSet<int>(h5_join({label, "ranksR"}), HighFive::DataSpace(shape));
+  auto dset = detail::h5create<int>(out, h5_join({label, "ranksR"}), shape);
   dset.write_raw(ranksR.data());
-  dset = out.createDataSet<int>(h5_join({label, "ranksL"}), HighFive::DataSpace(shape));
+  dset = detail::h5create<int>(out, h5_join({label, "ranksL"}), shape);
   dset.write_raw(ranksL.data());
 }
 
@@ -486,13 +496,14 @@ void herm_matrix_hodlr::write_mat_to_hdf5(h5e::File &out, std::string label) {
     static_cast<size_t>(size1_),
     static_cast<size_t>(size2_)
   };
-  auto dset = out.createDataSet<double>(h5_join({label, "mat"}), HighFive::DataSpace(shape));
+  auto dset = detail::h5create<double>(out, h5_join({label, "mat"}), shape);
   dset.write_raw(mat_.data());
 }
 
 void herm_matrix_hodlr::write_curr_to_hdf5(h5e::File &out, std::string label) {
-  h5e::dump(out, h5_join({label, "curr_timestep_ret"}), curr_timestep_ret_);
-  h5e::dump(out, h5_join({label, "curr_timestep_les"}), curr_timestep_les_);
+  detail::h5dump(out, h5_join({label, "curr_timestep_ret"}), curr_timestep_ret_);
+  detail::h5dump(out, h5_join({label, "curr_timestep_les"}), curr_timestep_les_);
+  out.flush();   // P4a (see write_checkpoint_hdf5)
 }
 
 void herm_matrix_hodlr::write_GR0_to_hdf5(h5e::File &out, std::string label) {
@@ -507,7 +518,7 @@ void herm_matrix_hodlr::write_GR0_to_hdf5(h5e::File &out, std::string label) {
     static_cast<size_t>(size1_),
     static_cast<size_t>(size2_)
   };
-  auto dset = out.createDataSet<cplx>(h5_join({label, "R0"}), HighFive::DataSpace(shape));
+  auto dset = detail::h5create<cplx>(out, h5_join({label, "R0"}), shape);
   dset.write_raw(GR_t.data());
 }
 
@@ -523,7 +534,7 @@ void herm_matrix_hodlr::write_GL0_to_hdf5(h5e::File &out, std::string label) {
     static_cast<size_t>(size1_),
     static_cast<size_t>(size2_)
   };
-  auto dset = out.createDataSet<cplx>(h5_join({label, "L0"}), HighFive::DataSpace(shape));
+  auto dset = detail::h5create<cplx>(out, h5_join({label, "L0"}), shape);
   dset.write_raw(GL_t.data());
 }
 } // namespace

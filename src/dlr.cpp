@@ -196,12 +196,13 @@ void dlr_info::eval_point(DColVector &tau, cplx *Gtij, cplx *Mtij) {
 }
 
 void dlr_info::write_to_hdf5(h5e::File &out, std::string label) {
-  h5e::dump(out, h5_join({label, "r"}), r_);
-  h5e::dump(out, h5_join({label, "beta"}), beta_);
-  h5e::dump(out, h5_join({label, "eps"}), eps_);
-  h5e::dump(out, h5_join({label, "lambda"}), lambda_);
-  h5e::dump(out, h5_join({label, "xi"}), xi_);
-  h5e::dump(out, h5_join({label, "it0B"}), DMatrixMap(it0B_.data(), r_, 1));
+  detail::h5dump(out, h5_join({label, "r"}), r_);
+  detail::h5dump(out, h5_join({label, "beta"}), beta_);
+  detail::h5dump(out, h5_join({label, "eps"}), eps_);
+  detail::h5dump(out, h5_join({label, "lambda"}), lambda_);
+  detail::h5dump(out, h5_join({label, "xi"}), xi_);
+  detail::h5dump(out, h5_join({label, "it0B"}), DMatrixMap(it0B_.data(), r_, 1));
+  out.flush();   // P4a: on disk when the writer returns (as with H5Easy's per-dataset flush before)
 }
 }
 #endif

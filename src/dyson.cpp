@@ -9,32 +9,34 @@ namespace h_nessi {
 
 void dyson::write_timing(h5e::File &file, std::string label) {
   if(profile_) {
-    h5e::dump(file, h5_join({label, "timing"}), timing);
-    h5e::dump(file, h5_join({label, "timing_level"}), timing_lvl_);   // P1: per-level block applications
+    detail::h5dump(file, h5_join({label, "timing"}), timing);
+    detail::h5dump(file, h5_join({label, "timing_level"}), timing_lvl_);   // P1: per-level block applications
   }
   else {
     std::cout << "write_timing() was called, however profiling was not enabled" << std::endl;
     std::cout << "To enable profiling, provide profile=true to the dyson constructor" << std::endl;
   }
-  h5e::dump(file, h5_join({label, "rho_version"}), rho_version_);
+  detail::h5dump(file, h5_join({label, "rho_version"}), rho_version_);
+  file.flush();   // P4a: on disk when the writer returns (as with H5Easy's per-dataset flush before)
 }
 
 void dyson::write_checkpoint_hdf5(h5e::File &file, std::string label) {
   call_scope cs(*this);
   // ST-11 (D-9): the DLR parameters, verified by the checkpoint constructor
-  h5e::dump(file, h5_join({label, "xi"}), xi_);
-  h5e::dump(file, h5_join({label, "r"}), r_);
-  h5e::dump(file, h5_join({label, "beta"}), beta_);
-  h5e::dump(file, h5_join({label, "eps"}), dlr_eps_);
-  h5e::dump(file, h5_join({label, "lambda"}), dlr_lambda_);
-  h5e::dump(file, h5_join({label, "nao"}), nao_);
-  h5e::dump(file, h5_join({label, "es"}), es_);
-  h5e::dump(file, h5_join({label, "k"}), k_);
-  h5e::dump(file, h5_join({label, "nt"}), nt_);
-  h5e::dump(file, h5_join({label, "rho_version"}), rho_version_);
-  h5e::dump(file, h5_join({label, "profile"}), profile_);
-  if(profile_) h5e::dump(file, h5_join({label, "timing"}), timing);
-  if(profile_) h5e::dump(file, h5_join({label, "timing_level"}), timing_lvl_);   // P1
+  detail::h5dump(file, h5_join({label, "xi"}), xi_);
+  detail::h5dump(file, h5_join({label, "r"}), r_);
+  detail::h5dump(file, h5_join({label, "beta"}), beta_);
+  detail::h5dump(file, h5_join({label, "eps"}), dlr_eps_);
+  detail::h5dump(file, h5_join({label, "lambda"}), dlr_lambda_);
+  detail::h5dump(file, h5_join({label, "nao"}), nao_);
+  detail::h5dump(file, h5_join({label, "es"}), es_);
+  detail::h5dump(file, h5_join({label, "k"}), k_);
+  detail::h5dump(file, h5_join({label, "nt"}), nt_);
+  detail::h5dump(file, h5_join({label, "rho_version"}), rho_version_);
+  detail::h5dump(file, h5_join({label, "profile"}), profile_);
+  if(profile_) detail::h5dump(file, h5_join({label, "timing"}), timing);
+  if(profile_) detail::h5dump(file, h5_join({label, "timing_level"}), timing_lvl_);   // P1
+  file.flush();   // P4a (see write_timing)
 }
 
 

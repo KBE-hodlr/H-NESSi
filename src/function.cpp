@@ -79,11 +79,12 @@ function::function(h5e::File &in, std::string label) {
 
 
 void function::write_checkpoint_hdf5(h5e::File &out, std::string label) {
-  h5e::dump(out, h5_join({label, "nt"}), nt_);
-  h5e::dump(out, h5_join({label, "size1"}), size1_);
-  h5e::dump(out, h5_join({label, "size2"}), size2_);
-  h5e::dump(out, h5_join({label, "element_size"}), element_size_);
-  h5e::dump(out, h5_join({label, "data"}), ZMatrixMap(data_.data(), (nt_+1)*element_size_, 1));
+  detail::h5dump(out, h5_join({label, "nt"}), nt_);
+  detail::h5dump(out, h5_join({label, "size1"}), size1_);
+  detail::h5dump(out, h5_join({label, "size2"}), size2_);
+  detail::h5dump(out, h5_join({label, "element_size"}), element_size_);
+  detail::h5dump(out, h5_join({label, "data"}), ZMatrixMap(data_.data(), (nt_+1)*element_size_, 1));
+  out.flush();   // P4a: on disk when the writer returns (as with H5Easy's per-dataset flush before)
 }
 
 void function::write_to_hdf5(h5e::File &out, std::string label) {
@@ -92,7 +93,7 @@ void function::write_to_hdf5(h5e::File &out, std::string label) {
     static_cast<size_t>(size1_),
     static_cast<size_t>(size2_)
   };
-  auto dset = out.createDataSet<cplx>(h5_join({label, "data"}), HighFive::DataSpace(shape));
+  auto dset = detail::h5create<cplx>(out, h5_join({label, "data"}), shape);
   dset.write_raw(data_.data());
 }
 

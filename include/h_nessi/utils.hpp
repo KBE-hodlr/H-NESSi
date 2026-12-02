@@ -13,6 +13,8 @@
 namespace h5 = HighFive;
 namespace h5e= H5Easy;
 
+#include "h_nessi/h5io.hpp"   // P4a: detail::h5dump / h5create (no per-dataset flush, COMPACT small datasets)
+
 namespace h_nessi {
   extern const bool RHO_DIAGONAL;
   extern const bool RHO_HORIZONTAL;

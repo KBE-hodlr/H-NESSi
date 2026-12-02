@@ -799,19 +799,19 @@ int main(int argc, char *argv[]) {
 
             // Write new checkpoint observables
             h5e::File out_file(output_dir + "obs_checkpoint.h5", h5e::File::Overwrite | h5e::File::ReadWrite | h5e::File::Create);
-            h5e::dump<std::vector<double>>(out_file, "jxtnorm", jxt_total);
-            h5e::dump<std::vector<double>>(out_file, "jytnorm", jyt_total);
-            h5e::dump<std::vector<double>>(out_file, "Ekint", Ekint_total);
-            h5e::dump<std::vector<double>>(out_file, "Navgt", Navgt_total);
-            h5e::dump<std::vector<std::vector<double>>>(out_file, "jxt_iter", jxt_iter_total);
-            h5e::dump<std::vector<double>>(out_file, "current_x", current_x_total);
-            h5e::dump<std::vector<double>>(out_file, "energy_band", energy_band_total);
-            h5e::dump<std::vector<double>>(out_file, "energy_corr", energy_corr_total);
+            h_nessi::detail::h5dump<std::vector<double>>(out_file, "jxtnorm", jxt_total);
+            h_nessi::detail::h5dump<std::vector<double>>(out_file, "jytnorm", jyt_total);
+            h_nessi::detail::h5dump<std::vector<double>>(out_file, "Ekint", Ekint_total);
+            h_nessi::detail::h5dump<std::vector<double>>(out_file, "Navgt", Navgt_total);
+            h_nessi::detail::h5dump<std::vector<std::vector<double>>>(out_file, "jxt_iter", jxt_iter_total);
+            h_nessi::detail::h5dump<std::vector<double>>(out_file, "current_x", current_x_total);
+            h_nessi::detail::h5dump<std::vector<double>>(out_file, "energy_band", energy_band_total);
+            h_nessi::detail::h5dump<std::vector<double>>(out_file, "energy_corr", energy_corr_total);
             // root's per-step timings (restored for t < t0 on the restart; written to timings_file.h5 at the end)
-            h5e::dump<std::vector<double>>(out_file, "timing_updateBlocks", timing_upBlocks);
-            h5e::dump<std::vector<double>>(out_file, "timing_Extrapolate", timing_Extrapolate);
-            h5e::dump<std::vector<double>>(out_file, "timing_SelfEnergy", timing_SE);
-            h5e::dump<std::vector<double>>(out_file, "timing_dyson", timing_dyson);
+            h_nessi::detail::h5dump<std::vector<double>>(out_file, "timing_updateBlocks", timing_upBlocks);
+            h_nessi::detail::h5dump<std::vector<double>>(out_file, "timing_Extrapolate", timing_Extrapolate);
+            h_nessi::detail::h5dump<std::vector<double>>(out_file, "timing_SelfEnergy", timing_SE);
+            h_nessi::detail::h5dump<std::vector<double>>(out_file, "timing_dyson", timing_dyson);
           }
         }// checkpoint
       }// thread_id==0
@@ -880,11 +880,11 @@ int main(int argc, char *argv[]) {
 
     //write new observables
     h5e::File new_out_file(output_dir + "obs.h5", h5e::File::Overwrite | h5e::File::ReadWrite | h5e::File::Create);
-    h5e::dump<std::vector<double>>(new_out_file, "jxtnorm", jxt_total);
-    h5e::dump<std::vector<double>>(new_out_file, "jytnorm", jyt_total);
-    h5e::dump<std::vector<double>>(new_out_file, "Ekint", Ekint_total);
-    h5e::dump<std::vector<double>>(new_out_file, "Navgt", Navgt_total);
-    h5e::dump<std::vector<std::vector<double>>>(new_out_file, "jxt_iter", jxt_iter_total);
+    h_nessi::detail::h5dump<std::vector<double>>(new_out_file, "jxtnorm", jxt_total);
+    h_nessi::detail::h5dump<std::vector<double>>(new_out_file, "jytnorm", jyt_total);
+    h_nessi::detail::h5dump<std::vector<double>>(new_out_file, "Ekint", Ekint_total);
+    h_nessi::detail::h5dump<std::vector<double>>(new_out_file, "Navgt", Navgt_total);
+    h_nessi::detail::h5dump<std::vector<std::vector<double>>>(new_out_file, "jxt_iter", jxt_iter_total);
     // descriptions of the pre-WP8b datasets (data unchanged)
     {
       auto describe = [&](const std::string &name, const std::string &desc){
@@ -936,7 +936,7 @@ int main(int argc, char *argv[]) {
       }
     }
     auto dump_described = [&](const std::string &name, const std::vector<double> &v, const std::string &desc){
-      h5e::dump<std::vector<double>>(new_out_file, name, v);
+      h_nessi::detail::h5dump<std::vector<double>>(new_out_file, name, v);
       new_out_file.getDataSet(name).createAttribute<std::string>("description", desc);
     };
     dump_described("current_x", current_x_total,
@@ -969,10 +969,10 @@ int main(int argc, char *argv[]) {
     dyson_sol_vec[0].write_timing(dyson_file);
 
     h5e::File time_file(output_dir + "timings_file.h5", h5e::File::Overwrite | h5e::File::ReadWrite | h5e::File::Create);
-    h5e::dump<std::vector<double>>(time_file, "updateBlocks", timing_upBlocks);
-    h5e::dump<std::vector<double>>(time_file, "Extrapolate", timing_Extrapolate);
-    h5e::dump<std::vector<double>>(time_file, "SelfEnergy", timing_SE);
-    h5e::dump<std::vector<double>>(time_file, "dyson", timing_dyson);
+    h_nessi::detail::h5dump<std::vector<double>>(time_file, "updateBlocks", timing_upBlocks);
+    h_nessi::detail::h5dump<std::vector<double>>(time_file, "Extrapolate", timing_Extrapolate);
+    h_nessi::detail::h5dump<std::vector<double>>(time_file, "SelfEnergy", timing_SE);
+    h_nessi::detail::h5dump<std::vector<double>>(time_file, "dyson", timing_dyson);
   }
 
   if(write_GS==1){
