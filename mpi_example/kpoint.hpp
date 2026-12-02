@@ -74,6 +74,11 @@ public:
      * @param mu Chemical potential
      * @param Ainitx Initial vector potential in x direction
      * @param checkpoint_file HDF5 file for checkpoint data
+     *
+     * Extension (doc 12 §6.5): if the checkpoint was written with another nt or nlvl, G and Sigma are re-gridded to
+     * (nt, nlvl) by herm_matrix_hodlr::from_checkpoint_resized (bitwise continuation for nt = 2^m nt_old,
+     * nlvl = nlvl_old + m; O(svdtol) otherwise). nt must exceed the checkpointed time step (precondition_error).
+     * svdtol and svddelta are always those of the checkpoint. `report` (optional) receives what was done for G.
      */
     kpoint(int nt,
         int r,
@@ -88,7 +93,8 @@ public:
         lattice_2d_ysymm &latt, 
         double mu,
         double Ainitx,
-        h5e::File &checkpoint_file);
+        h5e::File &checkpoint_file,
+        h_nessi::herm_matrix_hodlr::resize_report *report = nullptr);
 
     /**
      * @brief Sets the single-particle Hamiltonian for a given time step.

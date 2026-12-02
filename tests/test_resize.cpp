@@ -937,24 +937,25 @@ struct ScRun {
 };
 }  // namespace
 
-// N = 64 (nlvl 3) stopped after its last time step, continued to 2N (nlvl 4: refining, bitwise) and 3N (nlvl 4 on 192
-// points: general geometry, O(svdtol)), compared with uninterrupted runs.
-TEST(ResizeSc, RestartToTwoAndThreeN) {
+// N = 32 (nlvl 2) stopped after its last time step, continued to 2N (nlvl 3: refining, bitwise) and 3N/2 (nlvl 3 on 48
+// points: general geometry, O(svdtol)), compared with uninterrupted runs. Kept small for Debug; the same at the program
+// level with larger nt: ctest ScExtendExample (SC_extend.x, 64 -> 128 bitwise, 64 -> 96).
+TEST(ResizeSc, RestartToTwoNAndThreeHalvesN) {
   int r = 0;
   dlr_info dlr(r, 100., 1e-12, 10., 2, -1);
-  const int N = 64;
-  ScRun O(dlr, N, 3);
+  const int N = 32;
+  ScRun O(dlr, N, 2);
   O.start();
   O.steps(O.k + 1, N);
   const std::string fn = fname("sc_ckpt");
   O.checkpoint(fn);
   {   // 2N, refining: bitwise
-    ScRun U(dlr, 2 * N, 4), R(dlr, N, 3);
+    ScRun U(dlr, 2 * N, 3), R(dlr, N, 2);
     U.start();
     U.steps(U.k + 1, 2 * N);
     U.finish();
     report_t rep;
-    R.restart_resized(fn, 2 * N, 4, &rep);
+    R.restart_resized(fn, 2 * N, 3, &rep);
     EXPECT_TRUE(rep.lossless);
     R.steps(N, 2 * N);
     R.finish();
@@ -967,24 +968,25 @@ TEST(ResizeSc, RestartToTwoAndThreeN) {
     for (int t = 0; t < 2 * N; t++) e = std::max(e, (a[t] - b[t]).cwiseAbs().maxCoeff());
     EXPECT_EQ(e, 0.0);
   }
-  {   // 3N, general geometry
-    ScRun U(dlr, 3 * N, 4), R(dlr, N, 3);
+  {   // 3N/2, general geometry
+    const int N3 = 3 * N / 2;
+    ScRun U(dlr, N3, 3), R(dlr, N, 2);
     U.start();
-    U.steps(U.k + 1, 3 * N);
+    U.steps(U.k + 1, N3);
     U.finish();
     report_t rep;
-    R.restart_resized(fn, 3 * N, 4, &rep);
+    R.restart_resized(fn, N3, 3, &rep);
     EXPECT_FALSE(rep.lossless);
-    R.steps(N, 3 * N);
+    R.steps(N, N3);
     R.finish();
     double s;
-    const double e = max_diff(*R.G, *U.G, 3 * N - 1, &s);
+    const double e = max_diff(*R.G, *U.G, N3 - 1, &s);
     std::vector<ZMatrix> a, b;
     U.rho(a);
     R.rho(b);
     double erho = 0;
-    for (int t = 0; t < 3 * N; t++) erho = std::max(erho, (a[t] - b[t]).cwiseAbs().maxCoeff());
-    std::printf("[SC N -> 3N] max |G_resized - G_uninterrupted| = %.2e (max |G| %.2e), max |rho diff| = %.2e, "
+    for (int t = 0; t < N3; t++) erho = std::max(erho, (a[t] - b[t]).cwiseAbs().maxCoeff());
+    std::printf("[SC N -> 3N/2] max |G_resized - G_uninterrupted| = %.2e (max |G| %.2e), max |rho diff| = %.2e, "
                 "svdtol %.0e\n", e, s, erho, U.svdtol);
     EXPECT_LT(e, 1e3 * U.svdtol * s);
     EXPECT_LT(erho, 1e3 * U.svdtol);

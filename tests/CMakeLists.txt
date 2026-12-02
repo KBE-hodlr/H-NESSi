@@ -176,6 +176,13 @@ add_test(NAME MpiExampleRestart_B16
 add_test(NAME MpiExampleRestartMidRun
   COMMAND bash ${_hn_ex}/mpi_restart.sh $<TARGET_FILE:Main.x> $<TARGET_FILE:h5flat>
           ${_hn_work}/mpi_restart_midrun ${CMAKE_CURRENT_SOURCE_DIR}/data/mpi_tiny.inp 20 40)
+# Extension of a finished run to a larger Nt from its final checkpoint (__final_checkpoint= 1; doc 12 §6.5):
+# 2 Nt / nlevel+1 bitwise (obs.h5 and GS files), 3 Nt/2 to 1e-6.
+add_test(NAME MpiExampleExtend
+  COMMAND bash ${_hn_ex}/mpi_extend.sh $<TARGET_FILE:Main.x> $<TARGET_FILE:h5flat>
+          ${_hn_work}/mpi_extend ${CMAKE_CURRENT_SOURCE_DIR}/data/mpi_tiny.inp)
+set_tests_properties(MpiExampleExtend PROPERTIES LABELS "${_hn_ex_labels};resize" ENVIRONMENT "OMP_NUM_THREADS=2"
+                     TIMEOUT 900)
 # B35: restart on ranks without k-points (L = 2: 4 k-points, 6 ranks). Needs a multi-rank launcher, so it is only
 # registered when HN_EXAMPLE_MPI_LAUNCH is set (e.g. -DHN_EXAMPLE_MPI_LAUNCH="srun -n 6 -c 2" inside an allocation).
 set(HN_EXAMPLE_MPI_LAUNCH "" CACHE STRING "launcher prefix for multi-rank example tests (empty: not registered)")
@@ -184,6 +191,12 @@ if(HN_EXAMPLE_MPI_LAUNCH)
     COMMAND bash ${_hn_ex}/mpi_restart.sh $<TARGET_FILE:Main.x> $<TARGET_FILE:h5flat>
             ${_hn_work}/mpi_restart_b35 ${CMAKE_CURRENT_SOURCE_DIR}/data/mpi_L2.inp 10 20)
   set_tests_properties(MpiExampleRestartManyRanks_B35 PROPERTIES LABELS "${_hn_ex_labels};B35;mpi"
+                       ENVIRONMENT "OMP_NUM_THREADS=2;MPI_LAUNCH=${HN_EXAMPLE_MPI_LAUNCH}" TIMEOUT 900)
+  # the extension with the same launcher (L = 4: 12 k-points over the ranks)
+  add_test(NAME MpiExampleExtendManyRanks
+    COMMAND bash ${_hn_ex}/mpi_extend.sh $<TARGET_FILE:Main.x> $<TARGET_FILE:h5flat>
+            ${_hn_work}/mpi_extend_ranks ${CMAKE_CURRENT_SOURCE_DIR}/data/mpi_tiny.inp)
+  set_tests_properties(MpiExampleExtendManyRanks PROPERTIES LABELS "${_hn_ex_labels};resize;mpi"
                        ENVIRONMENT "OMP_NUM_THREADS=2;MPI_LAUNCH=${HN_EXAMPLE_MPI_LAUNCH}" TIMEOUT 900)
 endif()
 # B17: StepMaxIter > BootMaxIter; jxt_iter gets max(BootMaxIter,StepMaxIter)+1 rows.
@@ -197,6 +210,10 @@ add_test(NAME ScExamplePhiLength_B24
 # Plain runs of both examples (in build-asan: clean AddressSanitizer runs of the shipped code paths).
 add_test(NAME ScExampleRun
   COMMAND bash ${_hn_ex}/sc_run.sh $<TARGET_FILE:SC.x> $<TARGET_FILE:h5flat> ${_hn_work}/sc_run
+          ${CMAKE_CURRENT_SOURCE_DIR}/data/sc_tiny.inp ${PROJECT_SOURCE_DIR}/SC_example/phi_input.h5)
+# SC_extend.x: continuation on a longer time grid (doc 12 §6.5): 2 NT / nlevel+1 bitwise, 3 NT/2 to 1e-5, refusal.
+add_test(NAME ScExtendExample
+  COMMAND bash ${_hn_ex}/sc_extend.sh $<TARGET_FILE:SC_extend.x> $<TARGET_FILE:h5flat> ${_hn_work}/sc_extend
           ${CMAKE_CURRENT_SOURCE_DIR}/data/sc_tiny.inp ${PROJECT_SOURCE_DIR}/SC_example/phi_input.h5)
 # Energy balance of SC_example for a contained pulse: E_total(t) - E_total(0) = E^j(t) (conventions of Q10/D-7, WP8).
 add_test(NAME ScExampleEnergyBalance
@@ -216,6 +233,7 @@ set_tests_properties(MpiExampleRestartMidRun PROPERTIES LABELS "${_hn_ex_labels}
 set_tests_properties(MpiExampleIterRows_B17 PROPERTIES LABELS "${_hn_ex_labels};B17")
 set_tests_properties(ScExamplePhiLength_B24 PROPERTIES LABELS "${_hn_ex_labels};B24")
 set_tests_properties(ScExampleRun PROPERTIES LABELS "${_hn_ex_labels}")
+set_tests_properties(ScExtendExample PROPERTIES LABELS "${_hn_ex_labels};resize" ENVIRONMENT "OMP_NUM_THREADS=2" TIMEOUT 900)
 set_tests_properties(MpiExampleRestart_B16 MpiExampleRestartMidRun MpiExampleIterRows_B17 ScExamplePhiLength_B24 ScExampleRun
                      ScExampleEnergyBalance MpiExampleEnergyBalance PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2" TIMEOUT 900)
 
