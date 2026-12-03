@@ -61,7 +61,26 @@ function::function(function &&g) noexcept
 }
 
 
+function &function::operator=(function &&g) noexcept {
+    if (this == &g)
+        return *this;
+    data_ = std::move(g.data_);
+    nt_ = g.nt_;
+    size1_ = g.size1_;
+    size2_ = g.size2_;
+    element_size_ = g.element_size_;
+    g.data_.clear();
+    g.nt_ = -2;
+    g.size1_ = 0;
+    g.size2_ = 0;
+    g.element_size_ = 0;
+    return *this;
+}
+
 function::function(h5e::File &in, std::string label) {
+  // every dataset read below must exist (a precondition_error naming it instead of a HighFive exception)
+  detail::h5_require(in, "function::function(h5e::File&,label)", label, {"nt", "size1", "size2", "element_size", "data"},
+                     "not a checkpoint written by function::write_checkpoint_hdf5 under this label");
   nt_ = in.getDataSet(h5_join({label, "nt"})).read<int>();
   size1_ = in.getDataSet(h5_join({label, "size1"})).read<int>();
   size2_ = in.getDataSet(h5_join({label, "size2"})).read<int>();
@@ -100,9 +119,7 @@ void function::write_to_hdf5(h5e::File &out, std::string label) {
 function function::read_output_hdf5(h5e::File &in, const std::string &label) {
   const char *where = "function::read_output_hdf5";
   const std::string name = h5_join({label, "data"});
-  bool ok = false;
-  try { ok = in.exist(name); } catch(const std::exception &) { ok = false; }
-  HNESSI_REQUIRE(ok, where, HNESSI_KV(name), detail::note{"dataset missing (not written by function::write_to_hdf5)"});
+  detail::h5_require(in, where, label, {"data"}, "not an output written by function::write_to_hdf5 under this label");
   auto ds = in.getDataSet(name);
   std::vector<size_t> d = ds.getDimensions();
   HNESSI_REQUIRE(d.size() == 3 && d[0] >= 1 && d[1] >= 1 && d[1] == d[2], where, HNESSI_KV(name), HNESSI_KV(d.size()),

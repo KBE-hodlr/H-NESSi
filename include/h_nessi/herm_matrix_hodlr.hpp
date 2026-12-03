@@ -551,6 +551,10 @@ class herm_matrix_hodlr{
 
   /**
    * Rebuild this object in place on a new time grid with `nt` time steps and `nlvl` HODLR levels (doc 12 §6.5).
+   * The rest of the program must follow the new nt: the dyson solver must be built for it (every dyson call requires
+   * G.nt() <= the dyson object's nt, precondition_error otherwise): dyson(in, label, dlr, nt) from its checkpoint, or
+   * a fresh dyson(nt, ...); functions such as h(t) are extended with function::resize, and the drive must cover the
+   * new time steps.
    * Two cases, by the state of the object:
    *  - time-stepping phase, tstpmk()+k() <= nt()-1 (any state of the loop: after a time step, after update_blocks,
    *    after extrapolate, ...): tstpmk(), the window rows and can_extrap() are kept unchanged (window_kept), so the
@@ -862,6 +866,9 @@ class herm_matrix_hodlr{
     /// @private dlr pairing check (tier 2)
     void check_dlr_(const char *where, const dlr_info &dlr) const;
     /// @private HM-C1..C7 constructor validation
+    /// @private checkpoint reader: every dataset the checkpoint constructor reads exists (else precondition_error naming
+    /// the file, label and dataset); returns the stored r
+    static int require_checkpoint_(h5e::File &in, const std::string &label, const char *where);
     static void check_geometry_(const char *where, int nt, int r, int nlvl, double svdtol, int size1, int size2, int sig,
                                 int k, double svddelta = default_svddelta);
 };

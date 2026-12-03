@@ -68,10 +68,21 @@ public:
   function &operator=(const function &f);
 
   /**
-   * @brief Move constructor.
+   * @brief Move constructor. The moved-from object is empty (nt() = -2, no data) and may only be assigned to or
+   * destroyed.
    * @param f Function object to move from.
    */
   function(function &&f) noexcept;
+
+  /**
+   * @brief Move assignment: takes over the data of f (no copy); f is left empty as after the move constructor.
+   * @param f Function object to move from.
+   * @return Reference to this object.
+   */
+  function &operator=(function &&f) noexcept;
+
+  /** @brief Destructor (rule of five: copy/move construction and assignment are all defined). */
+  ~function() = default;
 
   /**
    * @brief write a checkpoint file which can be used to restart the calculation.

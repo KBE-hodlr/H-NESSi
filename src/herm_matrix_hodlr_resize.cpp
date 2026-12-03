@@ -291,28 +291,8 @@ void herm_matrix_hodlr::resize(int nt, int nlvl, resize_report *report, double s
 
 herm_matrix_hodlr herm_matrix_hodlr::from_checkpoint_resized(h5e::File &in, const std::string &label, int nt, int nlvl,
                                                              resize_report *report, double svdtol, double svddelta) {
-  // every dataset the checkpoint constructor reads must exist (a missing one would surface as a HighFive exception)
-  const char *where = "herm_matrix_hodlr::from_checkpoint_resized";
-  auto require_ds = [&](const std::string &name) {
-    HNESSI_REQUIRE(has_(in, name), where, HNESSI_KV(name),
-                   detail::note{"dataset missing: not a checkpoint of write_checkpoint_hdf5 under this label"});
-  };
-  for(const char *n : {"nt", "r", "nlvl", "svdtol", "size1", "size2", "sig", "k", "tstpmk", "built_blocks",
-                       "can_extrap", "mat", "GMConvTensMatrix", "curr_timestep_ret", "curr_timestep_les", "blklen",
-                       "ret/dirtricol", "ret/ret_corr_below_tri", "ret_left_edge", "les_dir_square", "les_left_edge",
-                       "tv"})
-    require_ds(h5_join({label, n}));
-  {
-    const int built = in.getDataSet(h5_join({label, "built_blocks"})).read<int>();
-    const int s1 = in.getDataSet(h5_join({label, "size1"})).read<int>();
-    const int s2 = in.getDataSet(h5_join({label, "size2"})).read<int>();
-    for(int b = 0; b < built; b++)
-      for(int i = 0; i < s1; i++)
-        for(int j = 0; j < s2; j++)
-          for(const char *c : {"ret", "les"})
-            for(const char *d : {"epsrank", "U", "V", "S"})
-              require_ds(h5_join({label, c, std::to_string(b) + "_" + std::to_string(i) + "_" + std::to_string(j), d}));
-  }
+  // every dataset the checkpoint constructor reads must exist (named in a precondition_error otherwise)
+  require_checkpoint_(in, label, "herm_matrix_hodlr::from_checkpoint_resized");
   herm_matrix_hodlr G(in, label);
   G.resize(nt, nlvl, report, svdtol, svddelta);
   return G;
@@ -339,8 +319,9 @@ herm_matrix_hodlr herm_matrix_hodlr::read_output_hdf5(h5e::File &in, const std::
     for(auto &x : v) s = s.empty() ? h5_join({x}) : h5_join({s, x});
     return s;
   };
+  const std::string file = in.getName();
   auto require_ds = [&](const std::string &name) {
-    HNESSI_REQUIRE(has_(in, name), where, HNESSI_KV(name),
+    HNESSI_REQUIRE(has_(in, name), where, HNESSI_KV(file), HNESSI_KV(label), HNESSI_KV(name),
                    detail::note{"dataset missing: not a complete output of write_to_hdf5 under this label"});
   };
   auto rd_int = [&](const char *n) { require_ds(path({n})); return in.getDataSet(path({n})).read<int>(); };

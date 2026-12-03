@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <mutex>
+#include <set>
 
 #include <mpi.h>
 #ifdef _OPENMP
@@ -85,6 +87,31 @@ void warn(const std::string &message) {
   std::string prefix = rank >= 0 ? "h_nessi warning (MPI rank " + std::to_string(rank) + "): " : "h_nessi warning: ";
   std::fprintf(stderr, "%s%s\n", prefix.c_str(), message.c_str());
   std::fflush(stderr);
+}
+
+namespace {
+std::mutex &warn_once_mutex() {
+  static std::mutex m;
+  return m;
+}
+std::set<std::string> &warn_once_keys() {
+  static std::set<std::string> keys;
+  return keys;
+}
+}  // namespace
+
+bool warn_once(const std::string &key, const std::string &message) {
+  {
+    std::lock_guard<std::mutex> lock(warn_once_mutex());
+    if (!warn_once_keys().insert(key).second) return false;
+  }
+  warn(message);
+  return true;
+}
+
+void warn_once_reset() {
+  std::lock_guard<std::mutex> lock(warn_once_mutex());
+  warn_once_keys().clear();
 }
 
 bool single_thread_owner::acquire(const char *where) {

@@ -211,6 +211,13 @@ add_test(NAME ScExamplePhiLength_B24
 add_test(NAME ScExampleRun
   COMMAND bash ${_hn_ex}/sc_run.sh $<TARGET_FILE:SC.x> $<TARGET_FILE:h5flat> ${_hn_work}/sc_run
           ${CMAKE_CURRENT_SOURCE_DIR}/data/sc_tiny.inp ${PROJECT_SOURCE_DIR}/SC_example/phi_input.h5)
+# SC.x checkpoint / restart (SC_checkpoint.hpp): __stop_tstp= pieces and __nt_stop= continuation bitwise; an SC.x
+# checkpoint continued by SC_extend.x on 2 nt / nlevel+1 equals uninterrupted SC_extend.x and SC.x runs bitwise.
+add_test(NAME ScExampleRestart
+  COMMAND bash ${_hn_ex}/sc_restart.sh $<TARGET_FILE:SC.x> $<TARGET_FILE:SC_extend.x> $<TARGET_FILE:h5flat>
+          ${_hn_work}/sc_restart ${CMAKE_CURRENT_SOURCE_DIR}/data/sc_tiny.inp ${PROJECT_SOURCE_DIR}/SC_example/phi_input.h5)
+set_tests_properties(ScExampleRestart PROPERTIES LABELS "${_hn_ex_labels};resize" ENVIRONMENT "OMP_NUM_THREADS=2"
+                     TIMEOUT 900)
 # SC_extend.x: continuation on a longer time grid (doc 12 §6.5): 2 NT / nlevel+1 bitwise, 3 NT/2 to 1e-5, refusal.
 add_test(NAME ScExtendExample
   COMMAND bash ${_hn_ex}/sc_extend.sh $<TARGET_FILE:SC_extend.x> $<TARGET_FILE:h5flat> ${_hn_work}/sc_extend

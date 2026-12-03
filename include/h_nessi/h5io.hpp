@@ -20,6 +20,8 @@
 #include <Eigen/Eigen>
 #include <highfive/H5Easy.hpp>
 
+#include "h_nessi/checks.hpp"
+
 #include <cstddef>
 #include <stdexcept>
 #include <string>
@@ -90,6 +92,36 @@ struct h5_flush_every {
     if(acc >= bytes) { file.flush(); acc = 0; }
   }
 };
+
+// ---- readers: datasets that must exist
+/// true if `path` names an object of the file (a missing intermediate group gives false, not an exception)
+inline bool h5_has(H5Easy::File &f, const std::string &path) noexcept {
+  try {
+    return f.exist(path);
+  } catch(...) {
+    return false;
+  }
+}
+
+/// `label` + "/" + `name` (label may end in '/' or be empty)
+inline std::string h5_path(const std::string &label, const std::string &name) {
+  if(label.empty()) return name;
+  return label.back() == '/' ? label + name : label + "/" + name;
+}
+
+/// Readers of checkpoint / output files check up front that every dataset they read exists: a missing one gives a
+/// precondition_error naming the file, the label and the dataset (and `what`, e.g. "not a checkpoint written by
+/// herm_matrix_hodlr::write_checkpoint_hdf5"), instead of a HighFive exception from deep inside the reader.
+inline void h5_require(H5Easy::File &f, const char *where, const std::string &label, const std::vector<std::string> &names,
+                       const char *what) {
+  for(const std::string &n : names) {
+    const bool dataset_exists = h5_has(f, h5_path(label, n));
+    if(dataset_exists) continue;
+    const std::string file = f.getName(), dataset = h5_path(label, n);
+    HNESSI_REQUIRE(dataset_exists, where, HNESSI_KV(file), HNESSI_KV(label), HNESSI_KV(dataset),
+                   note{std::string("dataset missing: ") + what});
+  }
+}
 
 }  // namespace detail
 }  // namespace h_nessi

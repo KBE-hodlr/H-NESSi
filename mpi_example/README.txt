@@ -46,7 +46,9 @@ Extending a finished run to a larger __Nt=: run with __final_checkpoint= 1 (the 
 last time step, before the final block flush), then rerun with __checkpoint= true, the same output_dir and
 checkpoint_dir, and the new __Nt= (and __nlevel=). G and Sigma are re-gridded (herm_matrix_hodlr::
 from_checkpoint_resized, agent_docs/12 §6.5): doubling __Nt= and adding one level reproduces an uninterrupted run
-bitwise, other choices agree to O(svdtol); svdtol/svddelta stay those of the checkpoint. The new __Nt= must exceed the
+bitwise, other choices agree to O(svdtol); svdtol/svddelta stay those of the checkpoint. The dyson solvers, the
+lattice (A(t), h_k(t)) and the observable arrays are built for the new __Nt= from the input (a dyson object must have
+nt >= G.nt(); the k-point G's and Sigma's are re-gridded by the kpoint checkpoint constructor). The new __Nt= must exceed the
 checkpointed time step (otherwise the run stops with a message). Checked by the ctest MpiExampleExtend.
 Warnings (stderr, "WARNING:"): a Matsubara, bootstrap or corrector loop that reaches its iteration cap without meeting
 its tolerance (the run continues with the last iterate), and a restart from an older obs_checkpoint.h5 without the

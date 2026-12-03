@@ -125,6 +125,15 @@ std::string format_message(const char *where, const char *cond, const std::pair<
 /** Prints "h_nessi warning: <message>" (with the MPI rank when MPI is initialised) to stderr. */
 void warn(const std::string &message);
 
+/**
+ * warn(message) the first time it is called with `key` in this process (thread safe); later calls with the same key
+ * print nothing. Returns true if the message was printed. Used for diagnostics that may legitimately repeat in a loop
+ * (e.g. the Debug-build notice of dyson::extrapolate on an object with can_extrap() == false).
+ */
+bool warn_once(const std::string &key, const std::string &message);
+/** Forget all warn_once keys (tests). */
+void warn_once_reset();
+
 /** Depth of H-NESSi-owned parallel regions on the calling thread (0: none). */
 int &library_region_depth() noexcept;
 

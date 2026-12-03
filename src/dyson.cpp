@@ -165,6 +165,14 @@ void dyson::print_memory_usage(void) {
 dyson::dyson(h5e::File &in, std::string label, dlr_info &dlr, int nt) :
 dlr_(dlr)
  {
+  {   // every dataset read below must exist (a precondition_error naming it instead of a HighFive exception)
+    const char *where = "dyson::dyson(h5e::File&,label,dlr)";
+    const char *what = "not a checkpoint written by dyson::write_checkpoint_hdf5 under this label";
+    detail::h5_require(in, where, label, {"nao", "es", "k", "nt", "rho_version", "profile"}, what);
+    if(in.getDataSet(h5_join({label, "profile"})).read<bool>()) detail::h5_require(in, where, label, {"timing"}, what);
+    if(detail::h5_has(in, h5_join({label, "xi"})))
+      detail::h5_require(in, where, label, {"r", "beta", "eps", "lambda"}, what);
+  }
   nao_ = in.getDataSet(h5_join({label, "nao"})).read<int>();
   es_ = in.getDataSet(h5_join({label, "es"})).read<int>();
   k_ = in.getDataSet(h5_join({label, "k"})).read<int>();
