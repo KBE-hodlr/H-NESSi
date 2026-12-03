@@ -321,8 +321,13 @@ public:
    * @param in hdf5 checkpoint file.
    * @param label name of dataset in checkpoint file.
    * @param dlr Reference to DLR information object.
+   * @param nt number of time steps of the new object; -1 (default): the stored one. A restart on a longer time grid
+   *        (herm_matrix_hodlr::resize, doc 12 §6.5) passes the new nt: the per-step timings of the common time steps
+   *        are kept (timing_level: the common HODLR levels), everything else is as for nt = -1. The solver state of
+   *        a dyson object does not depend on nt otherwise (its buffers are sized by nt, the LU cache starts empty), so
+   *        dyson(nt_new, nao, k, dlr, rho_version, profile) is an equivalent alternative without the old timings.
    */
-  dyson(h5e::File &in, std::string label, dlr_info &dlr);
+  dyson(h5e::File &in, std::string label, dlr_info &dlr, int nt = -1);
 
   /** @brief Returns number of imaginary time points. */
   int r() {return r_;}

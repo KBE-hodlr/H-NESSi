@@ -605,6 +605,8 @@ double herm_matrix_hodlr::get_memory_usage(bool print_memory_usage) {
     geometry += (sizeof(gmconv_valid_) + sizeof(gmconv_hash_)) / 1e9;
     // WP-H: TSVD safety factor
     geometry += sizeof(svddelta_) / 1e9;
+    // resize: tolerance history
+    geometry += (sizeof(svdtol_previous_) + sizeof(svddelta_previous_)) / 1e9;
     // WP-H step 2: updatetsvd scratch (counted with the ret blocks)
     retdata += Z * (upd_u_.size() + upd_v1_.size() + upd_v2_.size() + upd_q1_.size() + upd_q2_.size() +
                     upd_qc_.size() + upd_pc_.size() + upd_w_.size() + upd_c_.size());

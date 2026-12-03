@@ -1,6 +1,14 @@
 #include "kpoint.hpp"
 
 kpoint::kpoint(void){}
+
+// checkpoint -> G or Sigma on the grid (nt, nlvl): as stored, or re-gridded if the run is extended (doc 12 §6.5)
+static h_nessi::herm_matrix_hodlr load_checkpoint(h5e::File &in, const std::string &label, int nt, int nlvl,
+                                                  h_nessi::herm_matrix_hodlr::resize_report *report) {
+  const int nt_file = in.getDataSet(label + "nt").read<int>(), nlvl_file = in.getDataSet(label + "nlvl").read<int>();
+  if(nt_file == nt && nlvl_file == nlvl) return h_nessi::herm_matrix_hodlr(in, label);
+  return h_nessi::herm_matrix_hodlr::from_checkpoint_resized(in, label, nt, nlvl, report);
+}
 kpoint::~kpoint(void){}
 
 kpoint::kpoint(int nt,
@@ -53,9 +61,10 @@ kpoint::kpoint(int nt,
   lattice_2d_ysymm &latt, 
   double mu,
   double Ainitx,
-  h5e::File &checkpoint_file):
-  G_(checkpoint_file, "G/"),
-  Sigma_(checkpoint_file, "S/")
+  h5e::File &checkpoint_file,
+  h_nessi::herm_matrix_hodlr::resize_report *report):
+  G_(load_checkpoint(checkpoint_file, "G/", nt, nlvl, report)),
+  Sigma_(load_checkpoint(checkpoint_file, "S/", nt, nlvl, nullptr))
   {
     beta_=beta;
     dt_=dt;

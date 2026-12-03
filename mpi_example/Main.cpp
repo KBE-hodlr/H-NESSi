@@ -182,6 +182,12 @@ int main(int argc, char *argv[]) {
   int stop_tstp = -1;
   find_param_optional(flin,"__stop_tstp=",stop_tstp);
   if(mpi_rank==mpi_root) std::cout << "stop_tstp = " << stop_tstp << "\n";
+  // Optional: also write the checkpoint after the last time step Nt-1 (before the final update_blocks flush). It is the
+  // seed for extending the run to a larger __Nt= (restart with __checkpoint= true and the new __Nt= / __nlevel=; the
+  // G's and Sigma's are re-gridded, doc 12 §6.5). Default 0.
+  int final_checkpoint = 0;
+  find_param_optional(flin,"__final_checkpoint=",final_checkpoint);
+  if(mpi_rank==mpi_root) std::cout << "final_checkpoint = " << final_checkpoint << "\n";
 
   // // system parameters
   find_param(flin,"__L=",L);
@@ -338,10 +344,22 @@ int main(int argc, char *argv[]) {
   else{
     // B16: assign by local index (corrK_rank already has Nk_rank slots); slot i holds global k-point comm.kindex_rank[i],
     // exactly as in the fresh start above and as the checkpoint writer names the files (GSigma<global k>.h5)
+    // Extension: if the checkpoint has another Nt / nlevel than the input, the kpoint constructor re-grids G and Sigma
+    // (the lattice, h_k(t), dyson solvers and observables above are already built for the new Nt).
     for(int i=0;i<Nk_rank;i++){
       int global_k = comm.kindex_rank[i];
       h5e::File checkpoint_file(checkpoint_dir+"GSigma" + std::to_string(global_k)+".h5", h5e::File::ReadOnly);
-      corrK_rank[i] = std::make_unique<kpoint>(Nt,r,nlvl,svdtol,svddelta,size,beta,dt,SolverOrder,lattice.kpoints_[global_k],lattice,mu,Ainitx,checkpoint_file);
+      herm_matrix_hodlr::resize_report rep;
+      try {
+        corrK_rank[i] = std::make_unique<kpoint>(Nt,r,nlvl,svdtol,svddelta,size,beta,dt,SolverOrder,lattice.kpoints_[global_k],lattice,mu,Ainitx,checkpoint_file,&rep);
+      } catch(const h_nessi::precondition_error &e) {
+        std::cerr << "Error: cannot restart from " << checkpoint_dir << "GSigma" << global_k << ".h5: " << e.what() << "\n";
+        MPI_Abort(MPI_COMM_WORLD, 1);
+      }
+      if(i == 0 && rep.tlast >= 0)
+        std::cout << "rank " << mpi_rank << ": extension to Nt = " << Nt << ", nlevel = " << nlvl << ": "
+                  << rep.copied_blocks << " blocks copied, " << rep.rebuilt_blocks << " rebuilt, "
+                  << (rep.lossless ? "bitwise continuation" : "continuation accurate to O(svdtol)") << "\n";
     }
   }
 
@@ -706,6 +724,8 @@ int main(int argc, char *argv[]) {
         bool step_stop = (stop_tstp >= 0 && tstp >= stop_tstp && tstp < Nt-1);
         if(step_stop) time_stop_mess = 1;   // same value on every rank
         MPI_Bcast(&time_stop_mess,1,MPI_INT,mpi_root,MPI_COMM_WORLD);
+        // final checkpoint (extension seed): written below like a stop checkpoint, but the run goes on to its output
+        const bool final_ckpt = final_checkpoint && tstp == Nt-1;
 
         MemInfo mem = getMemoryInfo();
         if(mem.available<mem_limit){
@@ -713,7 +733,7 @@ int main(int argc, char *argv[]) {
         }
 
         MPI_Allreduce(&mem_stop_mess, &tot_mem_stop_mess, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
-        if(time_stop_mess==1 || tot_mem_stop_mess>=1){
+        if(time_stop_mess==1 || tot_mem_stop_mess>=1 || final_ckpt){
 
           // 1. SAFELY CREATE DIRECTORIES (tops, output, checkpoint)
           if(mpi_rank == mpi_root) {
@@ -744,6 +764,7 @@ int main(int argc, char *argv[]) {
 
           if(mpi_rank==mpi_root){
             if(step_stop) std::cout << "REACHED THE STOP TIME STEP __stop_tstp= " << stop_tstp << "\n";
+            else if(final_ckpt && !time_stop_mess) std::cout << "FINAL CHECKPOINT after time step " << tstp << "\n";
             else if(time_stop_mess) std::cout << "REACHED THE TIME LIMIT\n";
           }
 

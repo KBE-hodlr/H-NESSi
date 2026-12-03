@@ -11,6 +11,32 @@ namespace h_nessi {
 
 
 void herm_matrix_hodlr::update_blocks(Integration::Integrator &I) {
+  archive_row_(I, nullptr);
+}
+
+// Completion of block b (all rows added): the deferred rotations are multiplied out (WP-H step 3), the factors are
+// truncated from the working threshold svddelta*svdtol to svdtol (step 1; not for svddelta = 1, where the working
+// threshold is the final one and previously kept singular values are never re-tested, as in the original algorithm),
+// the spare capacity is released (step 2) and the orbital elements are packed for the solvers (step 4).
+void herm_matrix_hodlr::complete_block_(int bindex) {
+  for(int i = 0; i < size1_; i++) {
+    for(int j = 0; j < size2_; j++) {
+      for(block *B : {&ret_.data().blocks()[bindex][i][j], &les_.data().blocks()[bindex][i][j]}) {
+        B->materialize();   // WP-H step 3: multiply the deferred rotations out
+        if(svddelta_ < 1) B->truncate(svdtol_);
+        B->shrink_to_fit();
+      }
+    }
+  }
+  // WP-H step 4: pack the orbital elements of the complete block for the solvers (ret: U grouped by the first
+  // orbital index, V by the second, as dyson applies Sigma^R; les: the other way round, for G^< and Sigma^<)
+  ret_.data().pack(bindex, true);
+  les_.data().pack(bindex, false);
+}
+
+// update_blocks and the row replay of resize (preset != nullptr): archive row tstpmk_ from its circular slot. A block b
+// with (*preset)[b] != 0 already holds its archived rows (copied by resize): only its row count advances.
+void herm_matrix_hodlr::archive_row_(Integration::Integrator &I, const std::vector<char> *preset) {
   // HM-U1 (tier 2, state): an extra (k+2)-th final call would index ntri_[nt], timing(nt,.) (ISSUES H1f)
   HNESSI_REQUIRE_STATE(nt_ >= 1 && 0 <= tstpmk_ && tstpmk_ < nt_, "herm_matrix_hodlr::update_blocks",
                        HNESSI_KV(tstpmk_), HNESSI_KV(nt_),
@@ -74,6 +100,11 @@ void herm_matrix_hodlr::update_blocks(Integration::Integrator &I) {
     end = std::chrono::steady_clock::now();
     dur = end-start;
     timing(tstpmk_, 6) += dur.count();
+    if(preset && (*preset)[bindex]) {   // resize: the block state was copied, only the row count advances
+      if(blklen_[bindex] == 0) built_blocks_ += 1;
+      blklen_[bindex] += 1;
+      continue;
+    }
     if(blklen_[bindex] == 0) { // no data yet, init the block
       start = std::chrono::steady_clock::now();
       built_blocks_ += 1;
@@ -149,26 +180,10 @@ void herm_matrix_hodlr::update_blocks(Integration::Integrator &I) {
     }
     // block now has one more row
     blklen_[bindex] = blklen_[bindex]+1;
-    // WP-H: completion of a block (all rows added), timed in column 8 (block update): the deferred rotations are
-    // multiplied out (step 3), the factors are truncated from the working threshold svddelta*svdtol to svdtol (step 1;
-    // not for svddelta = 1, where the working threshold is the final one and previously kept singular values are never
-    // re-tested, as in the original algorithm), the spare capacity is released (step 2) and the orbital elements are
-    // packed for the solvers (step 4).
+    // WP-H: completion of a block (all rows added), timed in column 8 (block update): complete_block_
     if(blklen_[bindex] == blkr2_[bindex]-blkr1_[bindex]+1) {
       start = std::chrono::steady_clock::now();
-      for(int i = 0; i < size1_; i++) {
-        for(int j = 0; j < size2_; j++) {
-          for(block *B : {&ret_.data().blocks()[bindex][i][j], &les_.data().blocks()[bindex][i][j]}) {
-            B->materialize();   // WP-H step 3: multiply the deferred rotations out
-            if(svddelta_ < 1) B->truncate(svdtol_);
-            B->shrink_to_fit();
-          }
-        }
-      }
-      // WP-H step 4: pack the orbital elements of the complete block for the solvers (ret: U grouped by the first
-      // orbital index, V by the second, as dyson applies Sigma^R; les: the other way round, for G^< and Sigma^<)
-      ret_.data().pack(bindex, true);
-      les_.data().pack(bindex, false);
+      complete_block_(bindex);
       end = std::chrono::steady_clock::now();
       dur = end-start;
       timing(tstpmk_, 8) += dur.count();

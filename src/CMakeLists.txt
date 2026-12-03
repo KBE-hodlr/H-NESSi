@@ -7,6 +7,7 @@ add_library(h_nessi SHARED
   herm_matrix_hodlr_set.cpp
   herm_matrix_hodlr_update.cpp
   herm_matrix_hodlr_write.cpp
+  herm_matrix_hodlr_resize.cpp
   utils.cpp
   checks.cpp
   function.cpp

@@ -42,6 +42,12 @@ output_dir and checkpoint_dir to continue from the next time step.
 Optional __stop_tstp= N writes the checkpoint and stops after time step N (deterministic; used by the restart ctests).
 A restart works with any number of ranks per k-point distribution, including ranks without k-points. obs_checkpoint.h5
 also carries the per-step timings, so timings_file.h5 of a restarted run is complete.
+Extending a finished run to a larger __Nt=: run with __final_checkpoint= 1 (the checkpoint is also written after the
+last time step, before the final block flush), then rerun with __checkpoint= true, the same output_dir and
+checkpoint_dir, and the new __Nt= (and __nlevel=). G and Sigma are re-gridded (herm_matrix_hodlr::
+from_checkpoint_resized, agent_docs/12 §6.5): doubling __Nt= and adding one level reproduces an uninterrupted run
+bitwise, other choices agree to O(svdtol); svdtol/svddelta stay those of the checkpoint. The new __Nt= must exceed the
+checkpointed time step (otherwise the run stops with a message). Checked by the ctest MpiExampleExtend.
 Warnings (stderr, "WARNING:"): a Matsubara, bootstrap or corrector loop that reaches its iteration cap without meeting
 its tolerance (the run continues with the last iterate), and a restart from an older obs_checkpoint.h5 without the
 timing or energy datasets. Ekint is deprecated in favour of energy_band (kept for compatibility).
