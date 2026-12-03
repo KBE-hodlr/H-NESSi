@@ -324,6 +324,21 @@ void dyson::green_from_H_dm(herm_matrix_hodlr &G, double mu, ZMatrix H, ZMatrix 
   }
 }
 
+
+// Debug builds: extrapolate / extrapolate_2leg on an object with can_extrap() == false do nothing. That is the
+// documented contract (a second call, or a write into row tstp() before it, ST-6), and library tests rely on it, so
+// this is a one-time warning per process and function, not an error. It also catches a restart that resumes with
+// extrapolate where update_blocks was due (doc 12 §6.5). Compiled out in Release.
+#ifndef NDEBUG
+static void warn_noop_extrapolate_(const char *where, const herm_matrix_hodlr &G) {
+  detail::warn_once(std::string("noop:") + where,
+                    std::string("h_nessi::") + where + ": G.can_extrap() is false (tstpmk=" + std::to_string(G.tstpmk()) +
+                    "): the call does nothing and row tstp() keeps its values. Expected after a second call or after a "
+                    "write into row tstp(); otherwise update_blocks was probably not called before it (e.g. a restart "
+                    "resumed at the wrong call, doc 12 §6.5). Debug builds only; further occurrences are not reported.");
+}
+#endif
+
 void dyson::extrapolate_2leg(herm_matrix_hodlr &G, Integration::Integrator &I) {
   call_scope cs(*this);   // ST-10
   int tstp = G.tstpmk() + G.k();
@@ -388,6 +403,9 @@ void dyson::extrapolate_2leg(herm_matrix_hodlr &G, Integration::Integrator &I) {
     }
     memcpy(G.curr_timestep_les_ptr(0, tstp), Q_.data(), (tstp+1)*es_*sizeof(cplx));
   }
+#ifndef NDEBUG
+  else warn_noop_extrapolate_("dyson::extrapolate_2leg", G);
+#endif
 
   G.can_extrap() = false;
 }
@@ -468,6 +486,9 @@ void dyson::extrapolate(herm_matrix_hodlr &G, Integration::Integrator &I) {
     }
     memcpy(G.curr_timestep_les_ptr(0, tstp), Q_.data(), (tstp+1)*es_*sizeof(cplx));
   }
+#ifndef NDEBUG
+  else warn_noop_extrapolate_("dyson::extrapolate", G);
+#endif
 
   G.can_extrap() = false;
 }

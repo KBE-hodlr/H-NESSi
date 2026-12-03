@@ -61,8 +61,31 @@ void require_dataset_size(const char *where, const std::string &name, long long 
 }
 }  // namespace
 
+int herm_matrix_hodlr::require_checkpoint_(h5e::File &in, const std::string &label, const char *where) {
+  const char *what = "not a checkpoint written by herm_matrix_hodlr::write_checkpoint_hdf5 under this label";
+  detail::h5_require(in, where, label,
+                     {"nt", "r", "nlvl", "svdtol", "size1", "size2", "sig", "k", "tstpmk", "built_blocks", "can_extrap",
+                      "mat", "GMConvTensMatrix", "curr_timestep_ret", "curr_timestep_les", "blklen", "ret/dirtricol",
+                      "ret/ret_corr_below_tri", "ret_left_edge", "les_dir_square", "les_left_edge", "tv"},
+                     what);
+  const int built = in.getDataSet(h5_join({label, "built_blocks"})).read<int>();
+  const int s1 = in.getDataSet(h5_join({label, "size1"})).read<int>();
+  const int s2 = in.getDataSet(h5_join({label, "size2"})).read<int>();
+  std::vector<std::string> blocks;
+  for(int b = 0; b < built; b++)
+    for(int i = 0; i < s1; i++)
+      for(int j = 0; j < s2; j++)
+        for(const char *c : {"ret", "les"})
+          for(const char *d : {"epsrank", "U", "V", "S"})
+            blocks.push_back(std::string(c) + "/" + std::to_string(b) + "_" + std::to_string(i) + "_" +
+                             std::to_string(j) + "/" + d);
+  detail::h5_require(in, where, label, blocks, what);
+  return in.getDataSet(h5_join({label, "r"})).read<int>();
+}
+
 herm_matrix_hodlr::herm_matrix_hodlr(h5e::File &in, std::string label) :
-  r_(in.getDataSet(h5_join({label, "r"})).read<int>())
+  // every dataset read below must exist (a precondition_error naming it instead of a HighFive exception)
+  r_(require_checkpoint_(in, label, "herm_matrix_hodlr::herm_matrix_hodlr(h5e::File&,label)"))
 {
   nt_ = in.getDataSet(h5_join({label, "nt"})).read<int>();
   nlvl_ = in.getDataSet(h5_join({label, "nlvl"})).read<int>();

@@ -4,7 +4,8 @@
 //   usage: SC_extend.x input.inp phi_input.h5 output.h5 checkpoint.h5
 //
 //   * checkpoint.h5 does not exist: fresh run to __nt= (Matsubara, bootstrap, time stepping), as SC.x.
-//   * checkpoint.h5 exists (written by an earlier SC_extend.x run with a SMALLER nt): G and Sigma are read and
+//   * checkpoint.h5 exists (written by an earlier SC_extend.x run, or by SC.x, with a SMALLER nt; the format is
+//     SC_checkpoint.hpp, the state after a finished time step): G and Sigma are read and
 //     re-gridded to the __nt= / __nlevel= of input.inp by herm_matrix_hodlr::from_checkpoint_resized, h(t), the dyson
 //     solver and the drive are rebuilt for the new nt, and time stepping continues at t = nt_old.
 //   * Either way, after the last time step (t = nt-1) and BEFORE the final update_blocks flush, checkpoint.h5 is
@@ -13,7 +14,6 @@
 // Result: if the new grid refines the old one (nt' = 2^m nt, nlevel' = nlevel + m) the extended run is BITWISE identical
 // to an uninterrupted run with the new __nt= / __nlevel=; otherwise it agrees to O(svdtol).
 // The checkpoint written here holds only what the time stepping reads (no observables; see SC.cpp for those).
-#include <sys/stat.h>
 #include <cstdio>
 #include <iostream>
 #include <memory>
@@ -24,6 +24,7 @@
 #include "h_nessi/dyson.hpp"
 #include "h_nessi/integration.hpp"
 #include "SC_gf2.hpp"
+#include "SC_checkpoint.hpp"
 
 using h_nessi::herm_matrix_hodlr;
 
@@ -90,18 +91,35 @@ int main(int argc, char *argv[]) {
 
   std::unique_ptr<herm_matrix_hodlr> G_p, S_p;
   std::unique_ptr<h_nessi::dyson> dyson_p;
-  struct stat st;
-  const bool extend = stat(ckpt_path.c_str(), &st) == 0;
+  // the parameters of this run, as stored in the checkpoint (SC_checkpoint.hpp)
+  sc_ckpt::params run_params;
+  run_params.nt = nt; run_params.nlvl = nlvl; run_params.SolverOrder = k; run_params.CorrectorSteps = CorrectorSteps;
+  run_params.svdtol = svdtol; run_params.svddelta = svddelta; run_params.h = h; run_params.beta = beta;
+  run_params.U = U; run_params.phi0 = phi0; run_params.epsdlr = epsdlr; run_params.lambda = lambda;
+  run_params.CorrectorMaxErr = CorrectorMaxErr;
+  run_params.phi_hash = sc_ckpt::drive_hash(phi_vec, nt);
+  const bool extend = sc_ckpt::file_exists(ckpt_path);
 
   if(extend) {
     // ============================================================ continue from the checkpoint on the new grid
     h5e::File ck(ckpt_path, h5e::File::ReadOnly);
-    // the model and the time step must be those of the checkpointed run (nt and nlevel may change)
-    auto rd = [&](const char *n) { return ck.getDataSet(std::string("meta/") + n).read<double>(); };
-    if(rd("h") != h || rd("beta") != beta || rd("U") != U || rd("phi0") != phi0 || rd("SolverOrder") != k) {
-      std::cerr << "SC_extend.x: " << ckpt_path << " was written with other h / beta / U / phi0 / SolverOrder" << std::endl;
+    // the model, time step, DLR basis and the drive on t < nt_old must be those of the checkpointed run (nt and
+    // nlevel may change; svdtol / svddelta are taken from the checkpoint)
+    sc_ckpt::params ckp;
+    std::string why;
+    if(!ckp.read(ck, &why)) {
+      std::cerr << "SC_extend.x: checkpoint " << ckpt_path << " is " << why << std::endl;
       return 1;
     }
+    // (a new nt that does not exceed the checkpointed time step is refused by from_checkpoint_resized below)
+    if(!ckp.compatible_model(run_params) || ckp.nt > (int)phi_vec.size() ||
+       ckp.phi_hash != sc_ckpt::drive_hash(phi_vec, ckp.nt)) {
+      std::cerr << "SC_extend.x: " << ckpt_path << " was written with another h / beta / U / phi0 / SolverOrder / DLR "
+                << "basis or drive" << std::endl;
+      return 1;
+    }
+    run_params.svdtol = ckp.svdtol;
+    run_params.svddelta = ckp.svddelta;
     // G and Sigma re-gridded to (nt, nlevel). svdtol / svddelta are those of the checkpoint (the __svdtol= line is not
     // used here; an override would be an explicit extra argument and is never bitwise). Throws a
     // precondition_error with a message if nt is not larger than the checkpointed time step.
@@ -159,6 +177,13 @@ int main(int argc, char *argv[]) {
       conv = dyson.dyson_start(G, mu, Hmf, S, I, h) < BootstrapMaxErr;
     }
     if(!conv) { std::cerr << "SC_extend.x: bootstrap not converged" << std::endl; return 1; }
+    // Sigma(t <= k) from the converged G, as in SC.cpp (where its observables re-evaluate it): SC_extend.x and SC.x
+    // then follow the same trajectory bitwise, and either one's checkpoint can be continued by the other
+    for(int t = 0; t <= k; t++) {
+      S.set_tstp_zero(t);
+      SC_gf2_solver.solve_Delta(t, t0_func, G, S);
+      SC_gf2_solver.solve_Sigma(t, U_func, G, S);
+    }
   }
   herm_matrix_hodlr &G = *G_p, &S = *S_p;
   h_nessi::dyson &dyson = *dyson_p;
@@ -188,23 +213,11 @@ int main(int argc, char *argv[]) {
 
   // ================================================================ checkpoint: seed for the next extension
   // Written after the last step and BEFORE the flush below, so that the next extension keeps the TSVD state of the
-  // unfinished blocks exactly (bitwise continuation). The file is written under a temporary name and renamed.
-  {
-    const std::string tmp = ckpt_path + ".tmp";
-    {
-      h5e::File ck(tmp, h5e::File::Overwrite | h5e::File::ReadWrite | h5e::File::Create);
-      G.write_checkpoint_hdf5(ck, "G/");
-      S.write_checkpoint_hdf5(ck, "S/");
-      dyson.write_checkpoint_hdf5(ck, "dyson/");
-      Hmf.write_checkpoint_hdf5(ck, "hmf/");
-      h_nessi::detail::h5dump(ck, "meta/h", h);
-      h_nessi::detail::h5dump(ck, "meta/beta", beta);
-      h_nessi::detail::h5dump(ck, "meta/U", U);
-      h_nessi::detail::h5dump(ck, "meta/phi0", phi0);
-      h_nessi::detail::h5dump(ck, "meta/SolverOrder", (double)k);
-    }
-    if(std::rename(tmp.c_str(), ckpt_path.c_str()) != 0) { std::perror("SC_extend.x: rename"); return 1; }
-  }
+  // unfinished blocks exactly (bitwise continuation). Replaced atomically (SC_checkpoint.hpp).
+  sc_ckpt::atomic_write(ckpt_path, [&](h5e::File &f) {
+    sc_ckpt::write_core(f, G, S, dyson, Hmf, run_params, nt - 1);
+    sc_ckpt::mark_complete(f);
+  });
 
   // ================================================================ flush the window, write the output
   for(int t = 0; t <= k; t++) {

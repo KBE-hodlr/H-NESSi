@@ -10,6 +10,8 @@
 #include <functional>
 #include <future>
 #include <thread>
+#include <type_traits>
+#include <hdf5.h>
 #include <unistd.h>
 #include <limits>
 #include <stdexcept>
@@ -703,6 +705,34 @@ TEST(ExtrapolateState, WriteIntoRowTBeforeExtrapolate) {
   EXPECT_TRUE(s4.G.can_extrap());
 }
 
+// Debug builds: extrapolate / extrapolate_2leg with can_extrap() == false stay no-ops (contract above), but print a
+// one-time notice per process and function (detail::warn_once); Release builds print nothing.
+TEST(ExtrapolateState, NoopNoticeInDebugOnly) {
+  for (int two_leg = 0; two_leg <= 1; two_leg++) {
+    Sys s;
+    s.advance();
+    auto extrap = [&] { if (two_leg) s.D.extrapolate_2leg(s.G, s.I); else s.D.extrapolate(s.G, s.I); };
+    detail::warn_once_reset();
+    ::testing::internal::CaptureStderr();
+    extrap();   // valid: no notice
+    ZMatrix before(2, 2), after(2, 2);
+    s.G.get_ret_curr(s.k + 1, 0, before);
+    extrap();   // no-op
+    extrap();   // no-op, notice not repeated
+    const std::string err = ::testing::internal::GetCapturedStderr();
+    s.G.get_ret_curr(s.k + 1, 0, after);
+    EXPECT_EQ((after - before).norm(), 0.0) << "still a no-op";
+    size_t n = 0;
+    for (size_t p = err.find("can_extrap() is false"); p != std::string::npos; p = err.find("can_extrap() is false", p + 1)) n++;
+#ifdef NDEBUG
+    EXPECT_EQ(n, 0u) << err;
+#else
+    EXPECT_EQ(n, 1u) << err;
+    EXPECT_NE(err.find(two_leg ? "dyson::extrapolate_2leg" : "dyson::extrapolate:"), std::string::npos) << err;
+#endif
+  }
+}
+
 // ST-6 for Bubble1/Bubble2 (WP12): they write C's row tstp through the maps; a write into row C.tstp() clears
 // C.can_extrap(), so a following extrapolate(C) is a no-op instead of predicting from the overwritten slot
 TEST(ExtrapolateState, BubbleWriteIntoRowTBeforeExtrapolate) {
@@ -779,6 +809,98 @@ TEST(FunctionChecks, ConstructionSizesAndCheckpoint) {
   EXPECT_NO_THROW(function f2(in, "f"));
   EXPECT_THROW_MSG(function f3(in, "g"), precondition_error, "(nt+1)*size1*size2");
   EXPECT_THROW(function f4(in, "e"), precondition_error);
+  std::remove(fn.c_str());
+}
+
+// Rule of five of function: copy and move construction / assignment; a moved-from object is empty (nt() = -2)
+TEST(FunctionChecks, CopyAndMoveAssignment) {
+  static_assert(std::is_nothrow_move_constructible<function>::value, "function move ctor");
+  static_assert(std::is_nothrow_move_assignable<function>::value, "function move assignment");
+  function f(6, 2, 2);
+  for (int t = -1; t < 6; t++) f(t, 1, 0) = C(t, -t);
+  const C *data = f.ptr(-1);
+  function g(3, 2, 2);
+  g = std::move(f);
+  EXPECT_EQ(g.nt(), 6);
+  EXPECT_EQ(g.ptr(-1), data) << "move assignment takes over the buffer (no copy)";
+  for (int t = -1; t < 6; t++) EXPECT_EQ(g(t, 1, 0), C(t, -t));
+  EXPECT_EQ(f.nt(), -2);
+  f = g;   // a moved-from object can be assigned to
+  EXPECT_EQ(f.nt(), 6);
+  EXPECT_NE(f.ptr(-1), g.ptr(-1));
+  EXPECT_EQ(f(5, 1, 0), C(5, -5));
+  function h(std::move(g));
+  EXPECT_EQ(h(2, 1, 0), C(2, -2));
+  EXPECT_EQ(g.nt(), -2);
+  h = std::move(h);   // self move-assignment leaves the object intact
+  EXPECT_EQ(h(2, 1, 0), C(2, -2));
+}
+
+// Checkpoint / output readers check up front that the datasets they read exist: a truncated or edited file gives a
+// precondition_error naming the file, the label and the missing dataset (not a HighFive exception).
+TEST(ReaderChecks, MissingDatasetIsNamed) {
+  Sys s;
+  for (int t = s.k + 1; t < s.nt; t++) {   // a few archived rows and blocks
+    s.advance();
+    s.D.extrapolate(s.G, s.I);
+  }
+  const std::string fn = tmpfile("readers");
+  {
+    h5e::File out(fn, h5e::File::Overwrite | h5e::File::ReadWrite | h5e::File::Create);
+    s.G.write_checkpoint_hdf5(out, "G/");
+    s.D.write_checkpoint_hdf5(out, "D/");
+    s.H.write_checkpoint_hdf5(out, "h/");
+  }
+  ASSERT_GT(s.G.built_blocks(), 0);
+  // drop one dataset from a copy of the file; the reader must name it
+  auto expect_named = [&](const std::string &drop, const std::function<void(h5e::File &)> &read) {
+    const std::string fc = tmpfile("readers_cut");
+    {
+      h5e::File src(fn, h5e::File::ReadOnly);
+      h5e::File dst(fc, h5e::File::Overwrite | h5e::File::ReadWrite | h5e::File::Create);
+      for (const char *g : {"G", "D", "h"}) H5Ocopy(src.getId(), g, dst.getId(), g, H5P_DEFAULT, H5P_DEFAULT);
+      dst.unlink(drop);
+    }
+    h5e::File in(fc, h5e::File::ReadOnly);
+    try {
+      read(in);
+      ADD_FAILURE() << "no error for missing " << drop;
+    } catch (const precondition_error &e) {
+      const std::string m = e.what();
+      EXPECT_NE(m.find("dataset missing"), std::string::npos) << m;
+      EXPECT_NE(m.find(drop), std::string::npos) << "dataset not named: " << m;
+      EXPECT_NE(m.find(fc), std::string::npos) << "file not named: " << m;
+    } catch (const std::exception &e) {
+      ADD_FAILURE() << "missing " << drop << ": not a precondition_error: " << e.what();
+    }
+    std::remove(fc.c_str());
+  };
+  auto G_ctor = [](h5e::File &in) { herm_matrix_hodlr G(in, "G/"); };
+  auto G_resized = [](h5e::File &in) { herm_matrix_hodlr::from_checkpoint_resized(in, "G/", 32, 3); };
+  auto D_ctor = [&](h5e::File &in) { dyson D(in, "D/", s.dlr); };
+  auto D_ctor_nt = [&](h5e::File &in) { dyson D(in, "D/", s.dlr, 32); };
+  auto F_ctor = [](h5e::File &in) { function f(in, "h/"); };
+  for (const char *d : {"G/tv", "G/nt", "G/les_left_edge", "G/ret/dirtricol", "G/les/0_1_0/U", "G/ret/0_0_1/epsrank"}) {
+    expect_named(d, G_ctor);
+    expect_named(d, G_resized);
+  }
+  for (const char *d : {"D/nao", "D/rho_version", "D/lambda"}) {   // (Sys has profile off: no D/timing)
+    expect_named(d, D_ctor);
+    expect_named(d, D_ctor_nt);
+  }
+  for (const char *d : {"h/data", "h/element_size"}) expect_named(d, F_ctor);
+  // output readers
+  {
+    s.G.update_blocks(s.I);   // complete the object for write_to_hdf5 ... (k+1 flushes)
+    for (int i = 0; i < s.k; i++) s.G.update_blocks(s.I);
+    h5e::File out(fn, h5e::File::Overwrite | h5e::File::ReadWrite | h5e::File::Create);
+    s.G.write_to_hdf5(out, "G/");
+    s.H.write_to_hdf5(out, "h/");
+    s.D.write_checkpoint_hdf5(out, "D/");
+  }
+  expect_named("G/tv", [](h5e::File &in) { herm_matrix_hodlr::read_output_hdf5(in, "G/", -1); });
+  expect_named("G/les/0_1_1/V", [](h5e::File &in) { herm_matrix_hodlr::read_output_hdf5(in, "G/", -1); });
+  expect_named("h/data", [](h5e::File &in) { function::read_output_hdf5(in, "h/"); });
   std::remove(fn.c_str());
 }
 

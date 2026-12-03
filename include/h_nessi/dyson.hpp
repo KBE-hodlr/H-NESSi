@@ -321,7 +321,9 @@ public:
    * @param in hdf5 checkpoint file.
    * @param label name of dataset in checkpoint file.
    * @param dlr Reference to DLR information object.
-   * @param nt number of time steps of the new object; -1 (default): the stored one. A restart on a longer time grid
+   * @param nt number of time steps of the new object; -1 (default): the stored one. A change of nt NEEDS a dyson object
+   *        built for the new nt, because every solver call requires G.nt() <= nt() of the dyson object (a
+   *        precondition_error otherwise): use this argument, or a fresh dyson(nt_new, ...). A restart on a longer time grid
    *        (herm_matrix_hodlr::resize, doc 12 §6.5) passes the new nt: the per-step timings of the common time steps
    *        are kept (timing_level: the common HODLR levels), everything else is as for nt = -1. The solver state of
    *        a dyson object does not depend on nt otherwise (its buffers are sized by nt, the LU cache starts empty), so
