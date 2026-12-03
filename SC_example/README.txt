@@ -37,9 +37,7 @@ diag/n_restarts. With it:
   * __nt_stop= (< __nt=) propagates only t < nt_stop on the HODLR grid of __nt=; the run writes its final checkpoint
     and the observables (not G) to output.h5. Rerunning with the same input minus __nt_stop= continues to __nt=.
   * __ckpt_keep_prev= 1 keeps the previous checkpoint as checkpoint.h5.prev.
-A restart reproduces the uninterrupted run bitwise (ctest ScExampleRestart). Optional keys of the Matsubara start:
-__eta= / __eta_steps= (symmetry-breaking seed, default 1e-4 for 5 iterations) and the environment variable
-SC_SEED_MAT=<output.h5 of a run with the same DLR lambda/eps> (start from its G^M). The checkpoint format is in
+A restart reproduces the uninterrupted run bitwise (ctest ScExampleRestart). The checkpoint format is in
 SC_checkpoint.hpp (shared with SC_extend.x).
 
 Continuing a run on a longer time grid: SC_extend.x (SC_extend.cpp, the same model without the observables)
