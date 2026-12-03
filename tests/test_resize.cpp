@@ -6,8 +6,10 @@
 //  - Solver level (dyson with an analytic bath self-energy, nao 1 and 2, fermions and bosons, both rho versions):
 //    checkpoint -> resize -> continue equals the uninterrupted run at the new nt bitwise for a refining geometry; general
 //    geometries and completed outputs agree to O(svdtol).
-//  - SC_example-style self-consistent restart (SC_gf2 self-energy, the loop of SC_example/SC.cpp): N -> 2N bitwise,
-//    N -> 3N within the compression accuracy.
+//  - Restart points (SC_gf2 self-energy, nao 2, the loop of SC_example/SC.cpp split into its parts): a checkpoint at
+//    every place a user program may take one (before/after update_blocks, after extrapolate, mid-corrector after the
+//    Sigma evaluation or after dyson_timestep, mid-bootstrap, G and Sigma in different phases) is resized and resumed
+//    by the driver of that case: bitwise on a refining grid, O(svdtol) on a general grid (doc 12 §6.5 table).
 //  - Refusals (h_nessi::precondition_error with a message).
 #include <gtest/gtest.h>
 
@@ -826,7 +828,7 @@ struct ScRun {
   std::unique_ptr<dyson> D;
   function Hmf, phi, Uf, t0;
   SC_gf2 sc;
-  ScRun(dlr_info &d, int n, int l) : dlr(d), nt(n), nlvl(l), sc(d) {
+  ScRun(dlr_info &d, int n, int l, double h_ = 0.03) : dlr(d), nt(n), nlvl(l), h(h_), sc(d) {
     G = std::make_unique<herm_matrix_hodlr>(nt, dlr.r(), nlvl, svdtol, size, size, xi, k);
     S = std::make_unique<herm_matrix_hodlr>(nt, dlr.r(), nlvl, svdtol, size, size, xi, k);
     D = std::make_unique<dyson>(nt, size, k, dlr, true, false);
@@ -850,8 +852,15 @@ struct ScRun {
     }
     Uf.set_constant(U);
   }
+  // ---- the loop of SC_example/SC.cpp, split into its parts so that a test can stop (and checkpoint) anywhere
+  double tol = 1e-10;        // MatsubaraMaxErr = BootstrapMaxErr = CorrectorMaxErr
+  int corr_iters = 7;        // CorrectorSteps
   void start() {
-    Integration::Integrator I(k);
+    matsubara();
+    bootstrap_init();
+    bootstrap_from(0);
+  }
+  void matsubara() {
     G->set_tstp_zero(-1);
     S->set_tstp_zero(-1);
     for (int iter = 0; iter < 400; iter++) {
@@ -867,36 +876,66 @@ struct ScRun {
       if (err < 1e-10 && iter > 10) break;
     }
     G->initGMConvTensor(dlr);
+  }
+  // HF start of the bootstrap: h(t) = h(-1) for t <= k (TTI), G(t <= k) from h and rho
+  void bootstrap_init() {
     for (int t = 0; t <= k; t++) Hmf.get_map(t) = Hmf.get_map(-1);
     ZMatrix rhoIC(size, size);
     G->density_matrix(-1, dlr, rhoIC);
     D->green_from_H_dm(*G, mu, Hmf.get_map(-1), rhoIC, h, k);
-    for (int iter = 0; iter < 200; iter++) {
-      for (int t = 0; t <= k; t++) {
-        S->set_tstp_zero(t);
-        sc.solve_Delta(t, t0, *G, *S);
-        sc.solve_Sigma(t, Uf, *G, *S);
-      }
-      if (D->dyson_start(*G, mu, Hmf, *S, I, h) < 1e-10) break;
+  }
+  // bootstrap iteration: Sigma(t <= k) from G, then dyson_start
+  void bootstrap_sigma() {
+    for (int t = 0; t <= k; t++) {
+      S->set_tstp_zero(t);
+      sc.solve_Delta(t, t0, *G, *S);
+      sc.solve_Sigma(t, Uf, *G, *S);
     }
   }
-  void steps(int T0, int T1) {
+  double bootstrap_dyson() {
     Integration::Integrator I(k);
-    for (int tstp = T0; tstp < T1; tstp++) {
-      G->update_blocks(I);
-      S->update_blocks(I);
-      D->extrapolate(*G, I);
-      for (int iter = 0; iter < 7; iter++) {
-        sc.solve_Sigma_Fock(tstp, Uf, *G, Hmf);
-        S->set_tstp_zero(tstp);
-        sc.solve_Delta(tstp, t0, *G, *S);
-        sc.solve_Sigma(tstp, Uf, *G, *S);
-        if (D->dyson_timestep(tstp, *G, mu, Hmf.ptr(0), *S, I, h) < 1e-10) break;
-      }
-      S->set_tstp_zero(tstp);
-      sc.solve_Delta(tstp, t0, *G, *S);
-      sc.solve_Sigma(tstp, Uf, *G, *S);
-      sc.solve_Sigma_Fock(tstp, Uf, *G, Hmf);
+    return D->dyson_start(*G, mu, Hmf, *S, I, h);
+  }
+  void bootstrap_from(int iter0) {
+    for (int iter = iter0; iter < 200; iter++) {
+      bootstrap_sigma();
+      if (bootstrap_dyson() < tol) break;
+    }
+  }
+  // one time step T: update_blocks (G, Sigma) -> extrapolate -> corrector {Sigma(+h) eval, dyson_timestep} -> final eval
+  void update_G() { Integration::Integrator I(k); G->update_blocks(I); }
+  void update_S() { Integration::Integrator I(k); S->update_blocks(I); }
+  void extrapolate() { Integration::Integrator I(k); D->extrapolate(*G, I); }
+  void sigma_eval(int T) {   // h(T) (Fock) and Delta + Sigma_2B at row T from the current G
+    sc.solve_Sigma_Fock(T, Uf, *G, Hmf);
+    S->set_tstp_zero(T);
+    sc.solve_Delta(T, t0, *G, *S);
+    sc.solve_Sigma(T, Uf, *G, *S);
+  }
+  double dyson_step(int T) {
+    Integration::Integrator I(k);
+    return D->dyson_timestep(T, *G, mu, Hmf.ptr(0), *S, I, h);
+  }
+  void final_eval(int T) {   // Sigma and h consistent with the final G of step T
+    S->set_tstp_zero(T);
+    sc.solve_Delta(T, t0, *G, *S);
+    sc.solve_Sigma(T, Uf, *G, *S);
+    sc.solve_Sigma_Fock(T, Uf, *G, Hmf);
+  }
+  // corrector iterations iter0.. of step T (Picard: Sigma(G) first, then dyson), then the final evaluation
+  void corrector_from(int T, int iter0) {
+    for (int iter = iter0; iter < corr_iters; iter++) {
+      sigma_eval(T);
+      if (dyson_step(T) < tol) break;
+    }
+    final_eval(T);
+  }
+  void steps(int T0, int T1) {
+    for (int T = T0; T < T1; T++) {
+      update_G();
+      update_S();
+      extrapolate();
+      corrector_from(T, 0);
     }
   }
   void finish() {
@@ -926,6 +965,14 @@ struct ScRun {
     nlvl = nlvl2;
     make_drive();
   }
+  // plain restart (same nt, nlvl): the checkpoint constructors
+  void restore(const std::string &fn) {
+    h5e::File in(fn, h5e::File::ReadOnly);
+    G = std::make_unique<herm_matrix_hodlr>(in, "G/");
+    S = std::make_unique<herm_matrix_hodlr>(in, "S/");
+    D = std::make_unique<dyson>(in, "dyson/", dlr);
+    Hmf = function(in, "hmf/");
+  }
   void rho(std::vector<ZMatrix> &out) {
     out.clear();
     ZMatrix M(size, size);
@@ -937,60 +984,214 @@ struct ScRun {
 };
 }  // namespace
 
-// N = 32 (nlvl 2) stopped after its last time step, continued to 2N (nlvl 3: refining, bitwise) and 3N/2 (nlvl 3 on 48
-// points: general geometry, O(svdtol)), compared with uninterrupted runs. Kept small for Debug; the same at the program
-// level with larger nt: ctest ScExtendExample (SC_extend.x, 64 -> 128 bitwise, 64 -> 96).
-TEST(ResizeSc, RestartToTwoNAndThreeHalvesN) {
-  int r = 0;
-  dlr_info dlr(r, 100., 1e-12, 10., 2, -1);
-  const int N = 32;
-  ScRun O(dlr, N, 2);
-  O.start();
-  O.steps(O.k + 1, N);
-  const std::string fn = fname("sc_ckpt");
-  O.checkpoint(fn);
-  {   // 2N, refining: bitwise
-    ScRun U(dlr, 2 * N, 3), R(dlr, N, 2);
-    U.start();
-    U.steps(U.k + 1, 2 * N);
-    U.finish();
-    report_t rep;
-    R.restart_resized(fn, 2 * N, 3, &rep);
-    EXPECT_TRUE(rep.lossless);
-    R.steps(N, 2 * N);
-    R.finish();
-    expect_same_state(*R.G, *U.G, "SC G, N -> 2N");
-    expect_same_state(*R.S, *U.S, "SC Sigma, N -> 2N");
-    std::vector<ZMatrix> a, b;
-    U.rho(a);
-    R.rho(b);
-    double e = 0;
-    for (int t = 0; t < 2 * N; t++) e = std::max(e, (a[t] - b[t]).cwiseAbs().maxCoeff());
-    EXPECT_EQ(e, 0.0);
+// ------------------------------------------------------------------------------------------------ restart points
+// For every place where a user program may checkpoint inside the SC_example loop, a restart that resizes G and Sigma
+// and continues correctly exists (doc 12 §6.5, table "checkpoint location -> next calls"). Model: SC_gf2 (nao 2),
+// N = 16 / nlvl 1, h = 0.05 (the pulse starts at step 7), checkpoint inside time step T = 15 (or in the bootstrap),
+// continued to
+//   nt 32 / nlvl 2 (refining: compared BITWISE with an uninterrupted run, every checkpoint dataset of G and Sigma)
+//   nt 24 / nlvl 2 (general: max |dG| <= 1e3 svdtol max|G|, rank difference <= 3).
+// Kept small because ctest runs every case in its own process (the uninterrupted references are recomputed per case).
+// Each case stops at its point, writes G, Sigma, dyson and h(t) (user-side state, plus the iteration counter / last
+// error where noted), resizes with from_checkpoint_resized and resumes with the driver of that case.
+class ResizeRestartPoint : public ::testing::Test {
+ protected:
+  static constexpr int N = 16, L = 1, T = 15;
+  static constexpr double H = 0.05;
+  struct Target { int nt, nlvl; bool refine; };
+  static inline const Target targets[2] = {{32, 2, true}, {24, 2, false}};
+  static inline int r_ = 0;
+  static inline std::unique_ptr<dlr_info> dlr;
+  static inline std::unique_ptr<ScRun> U[2];        // uninterrupted runs at the new grids
+  static inline std::string base;                    // checkpoint after time step T-1 (state C)
+  static void SetUpTestSuite() {
+    dlr = std::make_unique<dlr_info>(r_, 100., 1e-12, 10., 2, -1);
+    for (int i = 0; i < 2; i++) {
+      U[i] = std::make_unique<ScRun>(*dlr, targets[i].nt, targets[i].nlvl, H);
+      U[i]->start();
+      U[i]->steps(U[i]->k + 1, targets[i].nt);
+      U[i]->finish();
+    }
+    base = fname("restart_base");
+    ScRun O(*dlr, N, L, H);
+    O.start();
+    O.steps(O.k + 1, T);
+    O.checkpoint(base);
   }
-  {   // 3N/2, general geometry
-    const int N3 = 3 * N / 2;
-    ScRun U(dlr, N3, 3), R(dlr, N, 2);
-    U.start();
-    U.steps(U.k + 1, N3);
-    U.finish();
-    report_t rep;
-    R.restart_resized(fn, N3, 3, &rep);
-    EXPECT_FALSE(rep.lossless);
-    R.steps(N, N3);
-    R.finish();
-    double s;
-    const double e = max_diff(*R.G, *U.G, N3 - 1, &s);
-    std::vector<ZMatrix> a, b;
-    U.rho(a);
-    R.rho(b);
-    double erho = 0;
-    for (int t = 0; t < N3; t++) erho = std::max(erho, (a[t] - b[t]).cwiseAbs().maxCoeff());
-    std::printf("[SC N -> 3N/2] max |G_resized - G_uninterrupted| = %.2e (max |G| %.2e), max |rho diff| = %.2e, "
-                "svdtol %.0e\n", e, s, erho, U.svdtol);
-    EXPECT_LT(e, 1e3 * U.svdtol * s);
-    EXPECT_LT(erho, 1e3 * U.svdtol);
-    EXPECT_LE(max_rank_diff(*R.G, *U.G), 3);
+  static void TearDownTestSuite() {
+    std::remove(base.c_str());
+    for (auto &u : U) u.reset();
+    dlr.reset();
   }
-  std::remove(fn.c_str());
+  // R: the run restored from `base` (step T-1 done), to be advanced to the checkpoint point by the test
+  std::unique_ptr<ScRun> from_base() {
+    auto R = std::make_unique<ScRun>(*dlr, N, L, H);
+    R->restore(base);
+    return R;
+  }
+  // checkpoint R, then for both targets: resize, `resume` (finishes time step T, or the bootstrap), run to the end,
+  // compare with the uninterrupted run. `T_next`: first time step of the plain loop after `resume`.
+  void check(ScRun &R, const std::string &what, const std::function<void(ScRun &)> &resume, int T_next = T + 1,
+             const std::function<void(ScRun &)> &probe = nullptr) {
+    const std::string fn = fname("restart_point");
+    R.checkpoint(fn);
+    for (int i = 0; i < 2; i++) {
+      const Target &tg = targets[i];
+      ScRun X(*dlr, N, L, H);
+      report_t rep;
+      X.restart_resized(fn, tg.nt, tg.nlvl, &rep);
+      if (probe && tg.refine) probe(X);
+      resume(X);
+      X.steps(T_next, tg.nt);
+      X.finish();
+      const std::string tag = what + (tg.refine ? " (refining " : " (general ") + std::to_string(tg.nt) + "/" +
+                              std::to_string(tg.nlvl) + ")";
+      if (tg.refine) {
+        EXPECT_TRUE(rep.lossless) << tag;
+        expect_same_state(*X.G, *U[i]->G, tag + " G");
+        expect_same_state(*X.S, *U[i]->S, tag + " Sigma");
+      } else {
+        double sc;
+        const double e = max_diff(*X.G, *U[i]->G, tg.nt - 1, &sc);
+        std::printf("[restart point %s] max |G - G_uninterrupted| = %.2e (max |G| %.2e; window kept %d, %d blocks "
+                    "rebuilt)\n", tag.c_str(), e, sc, (int)rep.window_kept, rep.rebuilt_blocks);
+        EXPECT_LT(e, 1e3 * X.svdtol * sc) << tag;
+        EXPECT_LE(max_rank_diff(*X.G, *U[i]->G), 3) << tag;
+      }
+    }
+    std::remove(fn.c_str());
+  }
+};
+
+// 1. step T-1 converged, before update_blocks (state C; SC_example, mpi_example)
+//    loaded: tstp() = T-1, can_extrap false.  next: update_blocks (G, Sigma) -> extrapolate -> corrector from iter 0
+TEST_F(ResizeRestartPoint, Case1_BeforeUpdateBlocks) {
+  auto R = from_base();
+  EXPECT_EQ(R->G->tstp(), T - 1);
+  EXPECT_FALSE(R->G->can_extrap());
+  check(*R, "1 before update_blocks", [](ScRun &X) { X.steps(T, T + 1); });
+}
+
+// 2. after update_blocks, before extrapolate. loaded: tstp() = T, can_extrap true. next: extrapolate -> corrector
+TEST_F(ResizeRestartPoint, Case2_AfterUpdateBlocks) {
+  auto R = from_base();
+  R->update_G();
+  R->update_S();
+  EXPECT_TRUE(R->G->can_extrap());
+  check(*R, "2 after update_blocks", [](ScRun &X) {
+    EXPECT_TRUE(X.G->can_extrap());
+    EXPECT_EQ(X.G->tstp(), T);
+    X.extrapolate();
+    X.corrector_from(T, 0);
+  });
+}
+
+// 6. after extrapolate, before the first corrector iteration (predictor in row T of G; Sigma's row T is stale).
+//    next: corrector from iteration 0 (it starts with the Sigma evaluation). Bitwise: the predictor is stored exactly.
+TEST_F(ResizeRestartPoint, Case6_AfterExtrapolate) {
+  auto R = from_base();
+  R->update_G();
+  R->update_S();
+  R->extrapolate();
+  check(*R, "6 after extrapolate", [](ScRun &X) { X.corrector_from(T, 0); });
+}
+
+// 3. mid-corrector, after the Sigma(+h) evaluation of iteration n = 1 (G_1, Sigma(G_1)): user state = n.
+//    next (Sigma first): corrector from iteration n (re-evaluates Sigma(G_1), identical), dyson, ...
+TEST_F(ResizeRestartPoint, Case3_AfterSigmaEval) {
+  auto R = from_base();
+  R->update_G();
+  R->update_S();
+  R->extrapolate();
+  R->sigma_eval(T);
+  const double err0 = R->dyson_step(T);
+  ASSERT_GE(err0, R->tol);   // iteration 0 did not converge, so the uninterrupted run does iteration 1
+  R->sigma_eval(T);          // iteration 1: Sigma(G_1) -> checkpoint here
+  check(*R, "3 after Sigma eval", [](ScRun &X) { X.corrector_from(T, 1); });
+}
+
+// 4. mid-corrector, after dyson_timestep of iteration n = 0, before the next Sigma evaluation (G_1, Sigma(G_0)):
+//    user state = n and err_n. next (Sigma first): err_n < tol ? final evaluation : corrector from iteration n+1.
+//    The trap: calling dyson_timestep FIRST solves again with Sigma(G_0) and returns G_1 (G^R bitwise; tv and < to
+//    rounding, ~1e-12) with err ~ 1e-12 < CorrectorMaxErr, i.e. a fake convergence (the probe below asserts this).
+TEST_F(ResizeRestartPoint, Case4_AfterDysonBeforeSigma) {
+  auto R = from_base();
+  R->update_G();
+  R->update_S();
+  R->extrapolate();
+  R->sigma_eval(T);
+  const double err0 = R->dyson_step(T);
+  ASSERT_GE(err0, R->tol);
+  auto resume = [err0](ScRun &X) {
+    if (err0 < X.tol) X.final_eval(T); else X.corrector_from(T, 1);
+  };
+  auto trap = [err0](ScRun &X) {
+    // dyson first on a copy (the probe must not change X): err == 0 and row T unchanged
+    herm_matrix_hodlr G(*X.G), S(*X.S);
+    function H(X.Hmf);
+    ZMatrix a(2, 2), b(2, 2);
+    std::vector<ZMatrix> ret, les, tv;
+    for (int tp = 0; tp <= T; tp++) {
+      X.G->get_ret(T, tp, a); ret.push_back(a);
+      X.G->get_les(tp, T, a); les.push_back(a);
+    }
+    for (int m = 0; m < X.G->r(); m++) { X.G->get_tv(T, m, a); tv.push_back(a); }
+    Integration::Integrator I(X.k);
+    dyson D(X.nt, 2, X.k, *dlr, true, false);
+    const double err = D.dyson_timestep(T, G, X.mu, H.ptr(0), S, I, X.h);
+    double dr = 0, dl = 0, dt = 0;
+    for (int tp = 0; tp <= T; tp++) {
+      G.get_ret(T, tp, b); dr = std::max(dr, (b - ret[tp]).cwiseAbs().maxCoeff());
+      G.get_les(tp, T, b); dl = std::max(dl, (b - les[tp]).cwiseAbs().maxCoeff());
+    }
+    for (int m = 0; m < X.G->r(); m++) { G.get_tv(T, m, b); dt = std::max(dt, (b - tv[m]).cwiseAbs().maxCoeff()); }
+    // the correct (Sigma-first) iteration 1 on another copy, for its error
+    herm_matrix_hodlr G2(*X.G), S2(*X.S);
+    function H2(X.Hmf);
+    std::swap(G2, *X.G); std::swap(S2, *X.S); std::swap(H2, X.Hmf);
+    X.sigma_eval(T);
+    const double err1 = D.dyson_timestep(T, *X.G, X.mu, X.Hmf.ptr(0), *X.S, I, X.h);
+    std::swap(G2, *X.G); std::swap(S2, *X.S); std::swap(H2, X.Hmf);
+    std::printf("[restart point 4, trap] err of iteration 0 = %.3g; dyson_timestep first: err = %.3g, row T changes by "
+                "ret %.2g, tv %.2g, les %.2g; Sigma first (correct iteration 1): err = %.3g\n", err0, err, dr, dt, dl,
+                err1);
+    // dyson first re-solves with Sigma(G_0): G^R and G^tv of row T come back bitwise, only G^< moves a little, and the
+    // reported error is far below the true residual of the Picard iteration (fake convergence)
+    EXPECT_EQ(dr, 0.0);
+    EXPECT_EQ(dt, 0.0);
+    EXPECT_LT(err, 1e-2 * err1);
+  };
+  check(*R, "4 after dyson", resume, T + 1, trap);
+}
+
+// 10. G and Sigma checkpointed in different phases: G after its update_blocks, Sigma before its own (state C).
+//     Each object is resized with its own state; next: Sigma.update_blocks -> extrapolate -> corrector.
+TEST_F(ResizeRestartPoint, Case10_GAndSigmaInDifferentPhases) {
+  auto R = from_base();
+  R->update_G();
+  EXPECT_EQ(R->G->tstp(), T);
+  EXPECT_EQ(R->S->tstp(), T - 1);
+  check(*R, "10 G after / Sigma before update_blocks", [](ScRun &X) {
+    EXPECT_EQ(X.G->tstp(), T);
+    EXPECT_EQ(X.S->tstp(), T - 1);
+    X.update_S();
+    X.extrapolate();
+    X.corrector_from(T, 0);
+  });
+}
+
+// 7. during the bootstrap (t <= k): after dyson_start of bootstrap iteration n = 1 (user state: n, err_n, h(t <= k)).
+//    loaded: tstpmk = 0, tstp() = k. next (Sigma first): err_n < tol ? done : bootstrap from iteration n+1, then the
+//    time steps from k+1. Nothing is archived yet, so this is bitwise on BOTH grids.
+TEST_F(ResizeRestartPoint, Case7_MidBootstrap) {
+  ScRun R(*dlr, N, L, H);
+  R.matsubara();
+  R.bootstrap_init();
+  R.bootstrap_sigma();
+  R.bootstrap_dyson();
+  R.bootstrap_sigma();
+  const double err1 = R.bootstrap_dyson();
+  ASSERT_GE(err1, R.tol);
+  EXPECT_EQ(R.G->tstpmk(), 0);
+  check(R, "7 mid-bootstrap", [](ScRun &X) { X.bootstrap_from(2); }, R.k + 1);
 }

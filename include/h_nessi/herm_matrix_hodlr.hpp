@@ -512,6 +512,29 @@ class herm_matrix_hodlr{
    * any (nt', nlvl') whose blocks and direct triangles coincide with the old ones on rows < tstpmk(). Every other
    * combination (other partitions, completed outputs, checkpoints taken after the final update_blocks calls) is
    * accurate to O(svdtol) relative to the block norms (tests: tests/test_resize.cpp).
+   *
+   * Where the caller may checkpoint, and how it must resume (loop at step T: update_blocks -> extrapolate ->
+   * corrector {Sigma(G) (+ h) evaluation, dyson_timestep} -> final Sigma evaluation; the corrector is a fixed-point
+   * (Picard) iteration). G and Sigma keep their own loop state through resize (mode W), so a restart resumes with the
+   * call that would have come next; each is bitwise on a refining grid, O(svdtol) otherwise (tests
+   * ResizeRestartPoint.*). The program must save its own state too: h(t) (and any other function it computes per
+   * step), the corrector / bootstrap iteration counter and its last error, mixing history.
+   * | checkpoint taken                                  | after loading            | next call(s)                      |
+   * |---------------------------------------------------|--------------------------|-----------------------------------|
+   * | step T-1 done, before update_blocks (examples)    | tstp()=T-1, no extrap    | update_blocks, extrapolate, corr. |
+   * | after update_blocks                               | tstp()=T, can_extrap     | extrapolate, corrector            |
+   * | after extrapolate                                 | tstp()=T, no extrap      | corrector from iteration 0        |
+   * | mid-corrector, after Sigma eval of iteration n    | tstp()=T, no extrap      | corrector from n (Sigma first)    |
+   * | mid-corrector, after dyson_timestep of iter. n    | tstp()=T, no extrap      | err_n < tol ? final eval :        |
+   * |                                                   |                          | corrector from n+1 (Sigma first)  |
+   * | G and Sigma at different phases                   | each its own             | each object's own next call       |
+   * | mid-bootstrap (tstpmk()=0)                        | tstp()=k                 | bootstrap from iteration n+1      |
+   * | after the final flush / completed output (mode R) | tstp()=nt_old-1, no extr | update_blocks, extrapolate, corr. |
+   * Two traps: (1) after a checkpoint taken after dyson_timestep, calling dyson_timestep first solves again with the
+   * old Sigma: G^R, G^tv of row T come back bitwise and the returned error is ~1e-11 (fake convergence; the row would
+   * be archived unconverged). Always evaluate Sigma(G) first. (2) Running the "step done" resume (update_blocks first)
+   * on a mid-step checkpoint skips the rest of step T: row T stays unconverged, the window advances to T+1 and row T
+   * is archived k steps later. Nothing detects this.
    */
   ///@{
   /** What resize did (optional output of resize and the from_*_resized factories). */
