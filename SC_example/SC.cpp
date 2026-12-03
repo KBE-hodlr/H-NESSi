@@ -292,32 +292,11 @@ int main(int argc, char *argv[]){
               << " (t = " << t_start * h << ")" << std::endl;
   } else {
 
-  // Optional continuation seed (beta sweeps): env SC_SEED_MAT=<output.h5 of an earlier run with the same DLR lambda and
-  // eps> starts the Matsubara iteration from its G^M (dataset /G/mat, values at the DLR nodes tau_i = beta x_i, which
-  // depend only on lambda and eps, so a solution at a neighbouring beta is a valid starting point)
-  if(const char *seed = std::getenv("SC_SEED_MAT")) {
-    h5e::File sf(seed, h5e::File::ReadOnly);
-    auto ds = sf.getDataSet("/G/mat");
-    const auto dims = ds.getDimensions();
-    if(dims.size() != 3 || (int)dims[0] != r || (int)dims[1] != size || (int)dims[2] != size) {
-      std::cerr << "SC.x: SC_SEED_MAT " << seed << ": /G/mat has the wrong shape (DLR rank r = " << r << ")" << std::endl;
-      return 1;
-    }
-    std::vector<double> m((size_t)r * size * size);
-    ds.read_raw(m.data());
-    std::copy(m.begin(), m.end(), G.matptr(0));
-    std::cout << "Matsubara iteration seeded from " << seed << std::endl;
-  }
-
   // Do Matsubara iterations
   bool matsubara_converged = false;
   double MatErr = 0;
-  // symmetry-breaking seed added to the off-diagonal Fock term in the first eta_steps iterations (optional input
-  // __eta= / __eta_steps=; near T_c the default seed can decay into the normal-state solution, see the beta sweep)
   double eta = 0.0001;
   int eta_steps = 5;
-  find_param_optional(flin,"__eta=",eta);
-  find_param_optional(flin,"__eta_steps=",eta_steps);
   for(int iter = 0; iter < MatsMaxIter; iter++) {
     // Reset Self-Energy
     DeltaPlusSigma.set_tstp_zero(-1);
